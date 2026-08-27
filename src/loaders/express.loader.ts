@@ -7,6 +7,7 @@ import { env } from '@config/env.config';
 import { passport } from '@auth/passport';
 import {
   apiRateLimit,
+  apiKeyMiddleware,
   requestIdMiddleware,
   requestLogger,
 } from '@middleware/index';
@@ -46,6 +47,8 @@ export function loadExpress(app: Application): void {
   app.use(cookieParser());
 
   app.use(requestLogger);
+
+  app.use(apiKeyMiddleware());
 
   app.use(passport.initialize());
 

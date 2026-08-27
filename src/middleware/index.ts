@@ -6,4 +6,5 @@ export { validate, parseOrThrow } from './validate.middleware';
 export type { RequestSchemas } from './validate.middleware';
 export { apiRateLimit, createRateLimiter } from './rate-limit.middleware';
 export type { RateLimitOptions } from './rate-limit.middleware';
+export { apiKeyMiddleware } from './api-key.middleware';
 export { asyncHandler } from './async-handler';

@@ -1,5 +1,11 @@
 import passport from 'passport';
 import { createLogger } from '@utils/logger';
+import { registerJwtStrategy } from './strategies/jwt.strategy';
+import {
+  registerFacebookStrategy,
+  registerGoogleStrategy,
+  registerLocalStrategy,
+} from '@modules/auth/strategies';
 
 const log = createLogger('auth');
 
@@ -13,7 +19,12 @@ const log = createLogger('auth');
  */
 type StrategyRegistration = () => void;
 
-const strategyRegistrations: StrategyRegistration[] = [];
+const strategyRegistrations: StrategyRegistration[] = [
+  () => registerJwtStrategy(passport),
+  () => registerLocalStrategy(passport),
+  () => registerGoogleStrategy(passport),
+  () => registerFacebookStrategy(passport),
+];
 
 /** Adds a strategy to the bootstrap list. Called from strategy modules. */
 export function registerStrategy(registration: StrategyRegistration): void {

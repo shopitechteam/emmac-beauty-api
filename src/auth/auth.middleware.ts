@@ -7,15 +7,23 @@ import { ForbiddenError, UnauthorizedError } from '@common/errors';
  *
  * The strategy itself is registered by the auth module; until then this guard
  * fails closed, which is the safe default for a route that asks for it.
+ *
+ * `failureMessage` exists because this guard also fronts the local strategy on
+ * POST /login, where "Authentication required" is the wrong thing to say — the
+ * caller is not missing a token, they typed the wrong password, and that is
+ * what the sign-in form shows the shopper.
  */
-export function requireAuth(strategy = 'jwt'): RequestHandler {
+export function requireAuth(
+  strategy = 'jwt',
+  failureMessage = 'Authentication required',
+): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
     passport.authenticate(
       strategy,
       { session: false },
       (err: unknown, user: Express.User | false) => {
         if (err) return next(err);
-        if (!user) return next(new UnauthorizedError('Authentication required'));
+        if (!user) return next(new UnauthorizedError(failureMessage));
         req.user = user;
         return next();
       },

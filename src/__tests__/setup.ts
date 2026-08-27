@@ -13,6 +13,7 @@ process.env.MONGODB_URI ??= 'mongodb://127.0.0.1:27017';
 process.env.DATABASE_NAME ??= 'emmac_test';
 process.env.REDIS_URL ??= 'redis://127.0.0.1:6379';
 process.env.JWT_SECRET ??= 'test-secret-value-at-least-16-chars';
+process.env.BCRYPT_COST ??= '10';
 process.env.CORS_ORIGIN ??= 'http://localhost:3000';
 
 // Logs are silenced by NODE_ENV=test in the logger, but the level is pinned
