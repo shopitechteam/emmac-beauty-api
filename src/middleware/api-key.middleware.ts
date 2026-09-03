@@ -18,7 +18,7 @@ export function apiKeyMiddleware(): RequestHandler {
   return (req: Request, _res: Response, next: NextFunction) => {
     if (env.security.apiKeys.length === 0 || isPublicPath(req.path)) return next();
 
-    const supplied = req.header('x-api-key');
+    const supplied = req.header('x-api-key') ?? req.header('x-shopi-api-key');
     if (!supplied || !env.security.apiKeys.includes(supplied)) {
       return next(new UnauthorizedError('Valid API key required'));
     }

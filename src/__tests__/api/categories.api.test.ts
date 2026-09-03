@@ -133,23 +133,213 @@ describe(`${API_PREFIX}/admin/categories`, () => {
     expect(child.body.data).toMatchObject({ level: 2, parentId: parent.body.data.id });
   });
 
-  it('refuses a third level', async () => {
+  it('returns a category with its children and breadcrumb trail', async () => {
+    const token = await createAdmin();
+    const skincare = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Skincare' });
+    const cleansers = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Cleansers', parentId: skincare.body.data.id });
+    await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Micellar Water', parentId: cleansers.body.data.id });
+
+    const response = await client.get(`${API_PREFIX}/categories/cleansers`);
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.name).toBe('Cleansers');
+    // Children are what the landing page drills into next.
+    expect(response.body.data.children.map((c: { name: string }) => c.name)).toEqual([
+      'Micellar Water',
+    ]);
+    // Ancestors are root-first, so the breadcrumb renders in order.
+    expect(response.body.data.ancestors.map((c: { name: string }) => c.name)).toEqual([
+      'Skincare',
+    ]);
+  });
+
+  it('gives a level-one category no ancestors', async () => {
+    const token = await createAdmin();
+    await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Skincare' });
+
+    const response = await client.get(`${API_PREFIX}/categories/skincare`);
+
+    expect(response.body.data.ancestors).toEqual([]);
+    expect(response.body.data.children).toEqual([]);
+  });
+
+  it('hides an inactive child from the landing page', async () => {
     const token = await createAdmin();
     const parent = await client
       .post(`${API_PREFIX}/admin/categories`)
       .set(asAdmin(token))
-      .send({ name: 'Health & Beauty' });
+      .send({ name: 'Skincare' });
     const child = await client
       .post(`${API_PREFIX}/admin/categories`)
       .set(asAdmin(token))
-      .send({ name: 'Skincare', parentId: parent.body.data.id });
+      .send({ name: 'Cleansers', parentId: parent.body.data.id });
+    await client
+      .patch(`${API_PREFIX}/admin/categories/${child.body.data.id}`)
+      .set(asAdmin(token))
+      .send({ isActive: false });
+
+    const response = await client.get(`${API_PREFIX}/categories/skincare`);
+
+    expect(response.body.data.children).toEqual([]);
+  });
+
+  it('allows a third level', async () => {
+    const token = await createAdmin();
+    const parent = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Skincare' });
+    const child = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Cleansers', parentId: parent.body.data.id });
 
     const grandchild = await client
       .post(`${API_PREFIX}/admin/categories`)
       .set(asAdmin(token))
-      .send({ name: 'Moisturisers', parentId: child.body.data.id });
+      .send({ name: 'Micellar Water', parentId: child.body.data.id });
 
-    expect(grandchild.status).toBe(400);
+    expect(grandchild.status).toBe(201);
+    expect(grandchild.body.data.level).toBe(3);
+  });
+
+  it('refuses a fourth level', async () => {
+    const token = await createAdmin();
+    const parent = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Skincare' });
+    const child = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Cleansers', parentId: parent.body.data.id });
+    const grandchild = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Micellar Water', parentId: child.body.data.id });
+
+    const fourth = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Too Deep', parentId: grandchild.body.data.id });
+
+    expect(fourth.status).toBe(400);
+  });
+
+  it('nests the tree three levels deep', async () => {
+    const token = await createAdmin();
+    const parent = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Skincare', icon: '✨' });
+    const child = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Cleansers', parentId: parent.body.data.id });
+    await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Micellar Water', parentId: child.body.data.id });
+
+    const response = await client.get(`${API_PREFIX}/categories/tree`);
+
+    expect(response.body.data[0].name).toBe('Skincare');
+    expect(response.body.data[0].children[0].name).toBe('Cleansers');
+    expect(response.body.data[0].children[0].children[0].name).toBe('Micellar Water');
+  });
+
+  it('trims the tree to the requested depth', async () => {
+    const token = await createAdmin();
+    const parent = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Skincare' });
+    const child = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Cleansers', parentId: parent.body.data.id });
+    await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Micellar Water', parentId: child.body.data.id });
+
+    // The homepage strip draws level-1 tiles and should not pay for the rest.
+    const shallow = await client.get(`${API_PREFIX}/categories/tree?depth=1`);
+    expect(shallow.body.data[0].children).toHaveLength(0);
+
+    const twoDeep = await client.get(`${API_PREFIX}/categories/tree?depth=2`);
+    expect(twoDeep.body.data[0].children[0].children).toHaveLength(0);
+  });
+
+  it('re-levels descendants when a category is moved', async () => {
+    const token = await createAdmin();
+    const skincare = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Skincare' });
+    const haircare = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Haircare' });
+    const cleansers = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Cleansers', parentId: skincare.body.data.id });
+    const micellar = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Micellar Water', parentId: cleansers.body.data.id });
+
+    // Moving Cleansers to another level-1 parent keeps it at level 2, so its
+    // child stays at level 3 and the branch travels intact.
+    const moved = await client
+      .patch(`${API_PREFIX}/admin/categories/${cleansers.body.data.id}`)
+      .set(asAdmin(token))
+      .send({ parentId: haircare.body.data.id });
+
+    expect(moved.status).toBe(200);
+
+    const grandchild = await client
+      .get(`${API_PREFIX}/admin/categories/${micellar.body.data.id}`)
+      .set(asAdmin(token));
+    expect(grandchild.body.data.level).toBe(3);
+  });
+
+  it('refuses a move that would push a branch past three levels', async () => {
+    const token = await createAdmin();
+    const skincare = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Skincare' });
+    const cleansers = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Cleansers', parentId: skincare.body.data.id });
+    const micellar = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set(asAdmin(token))
+      .send({ name: 'Micellar Water', parentId: cleansers.body.data.id });
+
+    // Cleansers is two levels deep on its own; hanging it off a level-2 node
+    // would put Micellar Water at level 4.
+    const response = await client
+      .patch(`${API_PREFIX}/admin/categories/${cleansers.body.data.id}`)
+      .set(asAdmin(token))
+      .send({ parentId: micellar.body.data.id });
+
+    expect(response.status).toBe(400);
   });
 
   it('refuses to delete a category that still has children', async () => {
@@ -233,6 +423,21 @@ describe(`GET ${API_PREFIX}/categories`, () => {
 
     expect(response.body.data[0]).toHaveProperty('imageUrl');
     expect(response.body.data[0]).not.toHaveProperty('imageKey');
+  });
+});
+
+describe('admin category auth headers', () => {
+
+  it('accepts the admin panel x-access-token header for category CRUD', async () => {
+    const token = await createAdmin();
+
+    const response = await client
+      .post(`${API_PREFIX}/admin/categories`)
+      .set({ 'X-Access-Token': token })
+      .send({ name: 'Fragrance' });
+
+    expect(response.status).toBe(201);
+    expect(response.body.data.slug).toBe('fragrance');
   });
 });
 

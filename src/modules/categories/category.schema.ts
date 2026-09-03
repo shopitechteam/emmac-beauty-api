@@ -50,8 +50,20 @@ export const listCategoriesQuerySchema = z.object({
     .enum(['true', 'false'])
     .optional()
     .transform((v) => v === 'true'),
-  level: z.coerce.number().int().min(1).max(2).optional(),
+  level: z.coerce.number().int().min(1).max(3).optional(),
   parentId: objectId.optional(),
+});
+
+/** How deep the storefront wants the tree nested. */
+export const categoryTreeQuerySchema = z.object({
+  depth: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(3)
+    .default(3)
+    // Narrowed after validation so the service's own 1|2|3 signature holds.
+    .transform((value) => value as 1 | 2 | 3),
 });
 
 /** Drag-and-drop reordering: the admin sends the ids in their new order. */
@@ -63,3 +75,4 @@ export type CreateCategoryInput = z.infer<typeof createCategorySchema>;
 export type UpdateCategoryInput = z.infer<typeof updateCategorySchema>;
 export type ListCategoriesQuery = z.infer<typeof listCategoriesQuerySchema>;
 export type ReorderCategoriesInput = z.infer<typeof reorderCategoriesSchema>;
+export type CategoryTreeQuery = z.infer<typeof categoryTreeQuerySchema>;

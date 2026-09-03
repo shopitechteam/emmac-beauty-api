@@ -45,5 +45,11 @@
     }
   },
   "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist"]
+  "exclude": ["node_modules", "dist"],
+  "ts-node": {
+    // Without this, ts-node compiles only the entry file's import graph and
+    // never loads `src/types/express.d.ts`, so every script that touches
+    // `req.user` fails to compile even though `tsc` is clean.
+    "files": true
+  }
 }

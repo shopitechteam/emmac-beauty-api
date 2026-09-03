@@ -2,7 +2,10 @@ import { Schema, model, models, type Model, type Types } from 'mongoose';
 import { baseSchemaOptions, type Timestamps } from '@database/base.model';
 
 /**
- * The shop taxonomy: two levels, a parent and its children.
+ * The shop taxonomy: three levels — aisle, shelf, then the specific type.
+ *
+ * "Skincare › Cleansers › Micellar Water" is the shape a beauty catalogue
+ * needs; two levels forced either the aisle or the specific type to be dropped.
  *
  * `level` is derived from `parent` and stored rather than computed on read —
  * the storefront's most common query is "every level-1 category", and an
@@ -13,7 +16,7 @@ export interface Category extends Timestamps {
   slug: string;
   description?: string;
   parent?: Types.ObjectId | null;
-  level: 1 | 2;
+  level: 1 | 2 | 3;
   /** Emoji or short glyph shown when there is no image yet. */
   icon?: string;
   /** R2 object key, never a URL. The URL is derived at read time. */
@@ -45,7 +48,7 @@ const categorySchema = new Schema<Category>(
       default: null,
       index: true,
     },
-    level: { type: Number, enum: [1, 2], default: 1, index: true },
+    level: { type: Number, enum: [1, 2, 3], default: 1, index: true },
     icon: { type: String, trim: true, maxlength: 16 },
     imageKey: { type: String, trim: true },
     imageAlt: { type: String, trim: true, maxlength: 200 },

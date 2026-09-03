@@ -23,6 +23,8 @@
     "format:check": "prettier --check 'src/**/*.ts'",
     "typecheck": "tsc --noEmit",
     "seed:categories": "ts-node -r tsconfig-paths/register src/database/seeds/categories.seed.ts",
+    "seed:category-images": "ts-node -r tsconfig-paths/register src/database/seeds/category-images.seed.ts",
+    "seed:admin": "ts-node -r tsconfig-paths/register src/database/seeds/admin.seed.ts",
     "test:unit": "vitest run src/__tests__/unit",
     "test:integration": "vitest run src/__tests__/integration",
     "test:api": "vitest run src/__tests__/api"

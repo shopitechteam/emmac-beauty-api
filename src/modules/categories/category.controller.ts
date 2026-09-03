@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { sendNoContent, sendSuccess } from '@utils/api-response';
 import { categoryService } from './category.service';
 import type {
+  CategoryTreeQuery,
   CreateCategoryInput,
   ListCategoriesQuery,
   ReorderCategoriesInput,
@@ -9,9 +10,10 @@ import type {
 } from './category.schema';
 
 export class CategoryController {
-  /** Storefront: the whole two-level tree in one call. */
-  tree = async (_req: Request, res: Response): Promise<Response> => {
-    return sendSuccess(res, await categoryService.getTree());
+  /** Storefront: the taxonomy in one call, nested as deep as asked for. */
+  tree = async (req: Request, res: Response): Promise<Response> => {
+    const { depth } = req.query as unknown as CategoryTreeQuery;
+    return sendSuccess(res, await categoryService.getTree(false, depth));
   };
 
   list = async (req: Request, res: Response): Promise<Response> => {
@@ -19,8 +21,9 @@ export class CategoryController {
     return sendSuccess(res, await categoryService.list(query));
   };
 
+  /** Powers the category landing page: the category, its children and its trail. */
   getBySlug = async (req: Request, res: Response): Promise<Response> => {
-    return sendSuccess(res, await categoryService.getBySlug(req.params.slug as string));
+    return sendSuccess(res, await categoryService.getDetailBySlug(req.params.slug as string));
   };
 
   // ── Admin ────────────────────────────────────────────────────────────────
@@ -31,8 +34,9 @@ export class CategoryController {
     return sendSuccess(res, await categoryService.list({ ...query, includeInactive: true }));
   };
 
-  adminTree = async (_req: Request, res: Response): Promise<Response> => {
-    return sendSuccess(res, await categoryService.getTree(true));
+  adminTree = async (req: Request, res: Response): Promise<Response> => {
+    const { depth } = req.query as unknown as CategoryTreeQuery;
+    return sendSuccess(res, await categoryService.getTree(true, depth));
   };
 
   getById = async (req: Request, res: Response): Promise<Response> => {

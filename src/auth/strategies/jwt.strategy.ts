@@ -9,7 +9,10 @@ interface AccessTokenPayload {
 
 export function registerJwtStrategy(passport: import('passport').PassportStatic): void {
   const options: StrategyOptions = {
-    jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
+    jwtFromRequest: ExtractJwt.fromExtractors([
+      ExtractJwt.fromAuthHeaderAsBearerToken(),
+      (req) => req?.header('x-access-token') ?? null,
+    ]),
     secretOrKey: env.jwt.secret,
   };
 

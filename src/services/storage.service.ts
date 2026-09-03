@@ -74,6 +74,44 @@ export interface SignedUpload {
 
 export class StorageService {
   /**
+   * Uploads bytes the process already holds, and returns the stored key.
+   *
+   * The browser path deliberately never sends bytes through the API, but a
+   * seed or a migration has the file in hand and no browser to hand it to.
+   * Same key shape and same type allowlist as the presigned path, so an object
+   * put here is indistinguishable from one an admin uploaded.
+   */
+  async putObject(folder: string, body: Buffer, contentType: string): Promise<string> {
+    const extension = ALLOWED_CONTENT_TYPES[contentType];
+    if (!extension) {
+      throw new BadRequestError(
+        `Unsupported image type. Allowed: ${Object.keys(ALLOWED_CONTENT_TYPES).join(', ')}`,
+      );
+    }
+    if (body.byteLength > MAX_UPLOAD_BYTES) {
+      throw new BadRequestError(
+        `Image is too large. Maximum ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))}MB`,
+      );
+    }
+
+    const safeFolder = folder.replace(/[^a-z0-9-]/gi, '').toLowerCase();
+    if (!safeFolder) throw new BadRequestError('Invalid upload folder');
+
+    const key = `${safeFolder}/${randomUUID()}.${extension}`;
+
+    await getClient().send(
+      new PutObjectCommand({
+        Bucket: env.r2.bucket,
+        Key: key,
+        Body: body,
+        ContentType: contentType,
+      }),
+    );
+
+    return key;
+  }
+
+  /**
    * `folder` namespaces the key ("categories", "products"). The filename is
    * always generated: an admin-supplied name could collide, carry a path
    * traversal, or leak something. The original name is not needed — nothing

@@ -29,6 +29,10 @@ export class CategoryRepository extends BaseRepository<Category> {
     return this.model.find(filter).sort({ level: 1, position: 1, name: 1 }).exec();
   }
 
+  findChildren(parentId: string): Promise<HydratedDocument<Category>[]> {
+    return this.model.find({ parent: parentId }).sort({ position: 1, name: 1 }).exec();
+  }
+
   countChildren(parentId: string): Promise<number> {
     return this.model.countDocuments({ parent: parentId }).exec();
   }

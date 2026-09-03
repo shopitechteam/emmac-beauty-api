@@ -4,6 +4,7 @@ import { asyncHandler, validate } from '@middleware/index';
 import { categoryController } from './category.controller';
 import {
   categoryIdParamSchema,
+  categoryTreeQuerySchema,
   categorySlugParamSchema,
   createCategorySchema,
   listCategoriesQuerySchema,
@@ -24,7 +25,11 @@ publicRouter.get(
   validate({ query: listCategoriesQuerySchema }),
   asyncHandler(categoryController.list),
 );
-publicRouter.get('/tree', asyncHandler(categoryController.tree));
+publicRouter.get(
+  '/tree',
+  validate({ query: categoryTreeQuerySchema }),
+  asyncHandler(categoryController.tree),
+);
 publicRouter.get(
   '/:slug',
   validate({ params: categorySlugParamSchema }),
@@ -44,7 +49,11 @@ adminRouter.get(
   validate({ query: listCategoriesQuerySchema }),
   asyncHandler(categoryController.adminList),
 );
-adminRouter.get('/tree', asyncHandler(categoryController.adminTree));
+adminRouter.get(
+  '/tree',
+  validate({ query: categoryTreeQuerySchema }),
+  asyncHandler(categoryController.adminTree),
+);
 
 adminRouter.post(
   '/',

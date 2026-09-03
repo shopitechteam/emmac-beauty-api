@@ -4,7 +4,10 @@ import { storageService } from '@services/storage.service';
 import type { Category } from './category.model';
 import { categoryRepository } from './category.repository';
 import type { CreateCategoryInput, UpdateCategoryInput } from './category.schema';
-import type { CategoryTreeNode, PublicCategory } from './category.types';
+import type { CategoryDetail, CategoryTreeNode, PublicCategory } from './category.types';
+
+/** The deepest the taxonomy nests: aisle › shelf › type. */
+export const MAX_CATEGORY_DEPTH = 3;
 
 /** "Health & Beauty" → "health-beauty". */
 export function slugify(value: string): string {
@@ -41,31 +44,41 @@ export class CategoryService {
   }
 
   /**
-   * The storefront's one call: level-1 categories with their children nested.
-   * Assembled from a single ordered find rather than a query per parent.
+   * The storefront's one call: the taxonomy nested to `depth`.
+   *
+   * Assembled from a single ordered find rather than a query per parent, and
+   * in one pass: every row becomes a node, then each is attached to its parent.
+   * `depth` exists because the homepage strip needs only the top level, and
+   * shipping a few hundred descendants to draw nine tiles is bandwidth the
+   * shopper waits on.
    */
-  async getTree(includeInactive = false): Promise<CategoryTreeNode[]> {
-    const docs = await categoryRepository.findAllOrdered(includeInactive ? {} : { isActive: true });
+  async getTree(includeInactive = false, depth: 1 | 2 | 3 = 3): Promise<CategoryTreeNode[]> {
+    const filter: Record<string, unknown> = includeInactive ? {} : { isActive: true };
+    filter.level = { $lte: depth };
 
-    const parents: CategoryTreeNode[] = [];
+    const docs = await categoryRepository.findAllOrdered(filter);
+
+    const roots: CategoryTreeNode[] = [];
     const byId = new Map<string, CategoryTreeNode>();
 
     for (const doc of docs) {
-      if (doc.level === 1) {
-        const node: CategoryTreeNode = { ...this.toPublic(doc), children: [] };
-        byId.set(node.id, node);
-        parents.push(node);
-      }
+      byId.set(String(doc._id), { ...this.toPublic(doc), children: [] });
     }
 
+    // `findAllOrdered` sorts by level, so a parent is always in the map before
+    // the children that look it up.
     for (const doc of docs) {
-      if (doc.level !== 2 || !doc.parent) continue;
+      const node = byId.get(String(doc._id)) as CategoryTreeNode;
+      if (!doc.parent) {
+        roots.push(node);
+        continue;
+      }
       // A child whose parent is inactive (and therefore absent from this list)
       // is dropped rather than orphaned into the top level.
-      byId.get(String(doc.parent))?.children.push(this.toPublic(doc));
+      byId.get(String(doc.parent))?.children.push(node);
     }
 
-    return parents;
+    return roots;
   }
 
   async list(filter: {
@@ -88,6 +101,38 @@ export class CategoryService {
     return this.toPublic(doc);
   }
 
+  /**
+   * A category plus its children and its breadcrumb trail.
+   *
+   * What every category landing page needs, in one round trip. Inactive
+   * children are dropped — the storefront must not link to an aisle that has
+   * been taken down.
+   */
+  async getDetailBySlug(slug: string, includeInactive = false): Promise<CategoryDetail> {
+    const doc = await categoryRepository.findBySlug(slug);
+    if (!doc) throw new NotFoundError('Category');
+    if (!includeInactive && !doc.isActive) throw new NotFoundError('Category');
+
+    const children = await categoryRepository.findChildren(doc.id as string);
+
+    // Walk up to the root. The chain is at most three long, so the loop is
+    // bounded and cheaper than an aggregation.
+    const ancestors: PublicCategory[] = [];
+    let cursor = doc.parent ? await categoryRepository.findById(String(doc.parent)) : null;
+    while (cursor) {
+      ancestors.unshift(this.toPublic(cursor));
+      cursor = cursor.parent ? await categoryRepository.findById(String(cursor.parent)) : null;
+    }
+
+    return {
+      ...this.toPublic(doc),
+      children: children
+        .filter((child) => includeInactive || child.isActive)
+        .map((child) => this.toPublic(child)),
+      ancestors,
+    };
+  }
+
   async getById(id: string): Promise<PublicCategory> {
     const doc = await categoryRepository.findById(id);
     if (!doc) throw new NotFoundError('Category');
@@ -96,22 +141,59 @@ export class CategoryService {
 
   /**
    * Resolves the parent and the level together, because they are one decision:
-   * a category with a parent is level 2, and that parent must itself be a
-   * level-1 category. Two levels, enforced here rather than trusted from the
-   * client.
+   * a category sits one level below its parent. Three levels is the cap —
+   * enforced here rather than trusted from the client, since `level` is what
+   * every storefront query filters on.
    */
   private async resolveParent(parentId?: string | null): Promise<{
     parent: string | null;
-    level: 1 | 2;
+    level: 1 | 2 | 3;
   }> {
     if (!parentId) return { parent: null, level: 1 };
 
     const parent = await categoryRepository.findById(parentId);
     if (!parent) throw new BadRequestError('Parent category does not exist');
-    if (parent.level !== 1) {
-      throw new BadRequestError('Categories can only be nested one level deep');
+    if (parent.level >= MAX_CATEGORY_DEPTH) {
+      throw new BadRequestError(
+        `Categories can only be nested ${MAX_CATEGORY_DEPTH} levels deep`,
+      );
     }
-    return { parent: parentId, level: 2 };
+    return { parent: parentId, level: (parent.level + 1) as 1 | 2 | 3 };
+  }
+
+  /** How many levels the branch rooted at `id` occupies; 1 when it is a leaf. */
+  private async subtreeDepth(id: string): Promise<number> {
+    const children = await categoryRepository.findChildren(id);
+    if (children.length === 0) return 1;
+
+    const depths = await Promise.all(
+      children.map((child) => this.subtreeDepth(String(child._id))),
+    );
+    return 1 + Math.max(...depths);
+  }
+
+  /** Whether `candidateId` sits somewhere beneath `ancestorId`. */
+  private async isDescendantOf(candidateId: string, ancestorId: string): Promise<boolean> {
+    let current = await categoryRepository.findById(candidateId);
+
+    // Walks up rather than down: a category has one parent but many children,
+    // and the chain is at most three long.
+    while (current?.parent) {
+      if (String(current.parent) === ancestorId) return true;
+      current = await categoryRepository.findById(String(current.parent));
+    }
+    return false;
+  }
+
+  /** Rewrites the levels of everything beneath a category that has moved. */
+  private async relevelDescendants(id: string, parentLevel: number): Promise<void> {
+    const children = await categoryRepository.findChildren(id);
+
+    for (const child of children) {
+      const level = parentLevel + 1;
+      await categoryRepository.updateById(String(child._id), { level } as never);
+      await this.relevelDescendants(String(child._id), level);
+    }
   }
 
   private async resolveSlug(
@@ -155,20 +237,33 @@ export class CategoryService {
     const patch: Record<string, unknown> = { ...input };
     delete patch.parentId;
 
+    let newLevelForDescendants: number | null = null;
+
     if (input.parentId !== undefined) {
       if (input.parentId === id) {
         throw new BadRequestError('A category cannot be its own parent');
       }
-      // Demoting a parent that still has children would strand them at a
-      // level that no longer exists.
-      if (input.parentId && (await categoryRepository.countChildren(id)) > 0) {
+      // Moving a category under one of its own descendants would detach the
+      // whole branch from the tree into a cycle.
+      if (input.parentId && (await this.isDescendantOf(input.parentId, id))) {
+        throw new BadRequestError('A category cannot be moved under its own subcategory');
+      }
+
+      const { parent, level } = await this.resolveParent(input.parentId);
+
+      // The branch travels with the category, so what has to fit is its whole
+      // depth, not just the category itself.
+      const depth = await this.subtreeDepth(id);
+      if (level + depth - 1 > MAX_CATEGORY_DEPTH) {
         throw new BadRequestError(
-          'Move or delete this category’s subcategories before nesting it under another',
+          `Moving this category there would nest its subcategories more than ${MAX_CATEGORY_DEPTH} levels deep`,
         );
       }
-      const { parent, level } = await this.resolveParent(input.parentId);
+
       patch.parent = parent;
       patch.level = level;
+      // Recorded so the cascade below runs only when the level actually moved.
+      newLevelForDescendants = level === existing.level ? null : level;
     }
 
     if (input.name !== undefined || input.slug !== undefined) {
@@ -185,6 +280,13 @@ export class CategoryService {
 
     const updated = await categoryRepository.updateById(id, patch as never);
     if (!updated) throw new NotFoundError('Category');
+
+    // A moved category takes its branch with it, and `level` is what every
+    // storefront query filters on — leaving descendants at their old level
+    // would hide them from the tree entirely.
+    if (newLevelForDescendants !== null) {
+      await this.relevelDescendants(id, newLevelForDescendants);
+    }
 
     // Only once the new key is safely persisted — otherwise a failed save
     // would have deleted the image that is still in use.
