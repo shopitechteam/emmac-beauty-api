@@ -1,1 +1,1 @@
-export { uploadRoutes } from './upload.routes';
+export { publicUploadRoutes, uploadRoutes } from './upload.routes';

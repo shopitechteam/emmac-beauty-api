@@ -146,6 +146,79 @@ describe(`POST ${API_PREFIX}/admin/products`, () => {
     });
   });
 
+  it('gives a variant with no clip a null video', async () => {
+    const token = await createAdmin();
+    const categoryId = await createCategory(token);
+
+    const response = await createProduct(token, categoryId);
+
+    // Null rather than absent, so a client can tell "no clip" from "not asked".
+    // Media hangs off variants now, so this is asked of the variant.
+    expect(response.body.data.variants[0].video).toBeNull();
+    expect(response.status).toBe(201);
+  });
+
+  it('reports no hero image until a variant has one', async () => {
+    const token = await createAdmin();
+    const categoryId = await createCategory(token);
+
+    const response = await createProduct(token, categoryId);
+
+    // Products own no gallery of their own; the hero is borrowed from the
+    // first variant that has a picture, and none of them do here.
+    expect(response.body.data.heroImageUrl).toBe('');
+  });
+
+  it('reports hasVideo on the card shape', async () => {
+    const token = await createAdmin();
+    const categoryId = await createCategory(token);
+    await createProduct(token, categoryId);
+
+    const response = await client.get(`${API_PREFIX}/products`);
+
+    // A grid badges the card from this without fetching the whole product.
+    expect(response.body.data.items[0].hasVideo).toBe(false);
+  });
+
+  it("refuses a variant video key that was never uploaded", async () => {
+    const token = await createAdmin();
+    const categoryId = await createCategory(token);
+
+    const response = await createProduct(token, categoryId, {
+      variants: [
+        {
+          sku: 'VC-30',
+          price: 2500,
+          stock: 10,
+          attributes: [],
+          videoKey: 'products/not-a-real-upload.mp4',
+        },
+      ],
+    });
+
+    // The key is checked against R2, so an invented one cannot be stored.
+    expect(response.status).toBe(400);
+  });
+
+  it('refuses a poster with no clip behind it', async () => {
+    const token = await createAdmin();
+    const categoryId = await createCategory(token);
+
+    const response = await createProduct(token, categoryId, {
+      variants: [
+        {
+          sku: 'VC-30',
+          price: 2500,
+          stock: 10,
+          attributes: [],
+          videoPosterKey: 'products/poster.jpg',
+        },
+      ],
+    });
+
+    expect(response.status).toBe(422);
+  });
+
   it('rejects a was-price that is not above the price', async () => {
     const token = await createAdmin();
     const categoryId = await createCategory(token);
@@ -249,6 +322,100 @@ describe(`GET ${API_PREFIX}/products`, () => {
     expect(response.body.data.items).toHaveLength(0);
   });
 
+  /**
+   * `ids` backs the shelves whose membership lives in the browser — recently
+   * viewed and saved — which would otherwise need a request per product.
+   */
+  describe('?ids=', () => {
+    /**
+     * SKUs are unique across the whole catalogue, so a second product built
+     * from the shared helper needs its own — otherwise the create 409s and the
+     * test silently measures a catalogue with one product in it.
+     */
+    function otherProduct(name: string, prefix: string) {
+      return {
+        name,
+        variants: [
+          {
+            sku: `${prefix}-30`,
+            price: 2500,
+            stock: 10,
+            attributes: [{ name: 'Size', value: '30ml' }],
+          },
+        ],
+      };
+    }
+
+    it('returns only the products asked for', async () => {
+      const token = await createAdmin();
+      const categoryId = await createCategory(token);
+      const wanted = await createProduct(token, categoryId);
+      const ignored = await createProduct(
+        token,
+        categoryId,
+        otherProduct('Ignored Serum', 'IGN'),
+      );
+
+      // Both really exist, so the filter is doing the work here.
+      expect(ignored.status).toBe(201);
+
+      const response = await client.get(
+        `${API_PREFIX}/products?ids=${wanted.body.data.id}`,
+      );
+
+      expect(response.body.data.items).toHaveLength(1);
+      expect(response.body.data.items[0].id).toBe(wanted.body.data.id);
+    });
+
+    it('accepts several ids at once', async () => {
+      const token = await createAdmin();
+      const categoryId = await createCategory(token);
+      const first = await createProduct(token, categoryId);
+      const second = await createProduct(
+        token,
+        categoryId,
+        otherProduct('Second Serum', 'SEC'),
+      );
+
+      const response = await client.get(
+        `${API_PREFIX}/products?ids=${first.body.data.id},${second.body.data.id}`,
+      );
+
+      expect(response.body.data.meta.total).toBe(2);
+    });
+
+    // Asking for a product by id must not be a way around the status filter.
+    it('still refuses a draft product', async () => {
+      const token = await createAdmin();
+      const categoryId = await createCategory(token);
+      const draft = await createProduct(token, categoryId, { status: 'draft' });
+
+      const response = await client.get(
+        `${API_PREFIX}/products?ids=${draft.body.data.id}`,
+      );
+
+      expect(response.body.data.items).toHaveLength(0);
+    });
+
+    it('rejects an id that is not one', async () => {
+      const response = await client.get(`${API_PREFIX}/products?ids=not-an-id`);
+      expect(response.status).toBe(422);
+    });
+
+    it('ignores an id that matches nothing', async () => {
+      const token = await createAdmin();
+      const categoryId = await createCategory(token);
+      await createProduct(token, categoryId);
+
+      const response = await client.get(
+        `${API_PREFIX}/products?ids=64b7f9c2e1a3d5f7a9b1c2d3`,
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.body.data.items).toHaveLength(0);
+    });
+  });
+
   it('shows draft products to an admin', async () => {
     const token = await createAdmin();
     const categoryId = await createCategory(token);
@@ -271,6 +438,33 @@ describe(`GET ${API_PREFIX}/products`, () => {
     // The grid never needs every variant's specs.
     expect(card).not.toHaveProperty('variants');
     expect(card).not.toHaveProperty('description');
+  });
+
+  it('returns whole products with variants when an admin asks for view=full', async () => {
+    const token = await createAdmin();
+    const categoryId = await createCategory(token);
+    await createProduct(token, categoryId);
+
+    const response = await client
+      .get(`${API_PREFIX}/admin/products?view=full`)
+      .set(asAdmin(token));
+
+    const item = response.body.data.items[0];
+    // The admin table edits variants inline, so they must arrive with the list.
+    expect(item.variants).toHaveLength(2);
+    expect(item.description).toBeTruthy();
+    // And the category is resolved, or every row would read "Uncategorised".
+    expect(item.category).toMatchObject({ name: 'Skincare', slug: 'skincare' });
+  });
+
+  it('never serves the full view to the storefront', async () => {
+    const token = await createAdmin();
+    const categoryId = await createCategory(token);
+    await createProduct(token, categoryId);
+
+    const response = await client.get(`${API_PREFIX}/products?view=full`);
+
+    expect(response.body.data.items[0]).not.toHaveProperty('variants');
   });
 
   it('filters by price range against the from-price', async () => {

@@ -18,7 +18,10 @@ export class ProductController {
   };
 
   getBySlug = async (req: Request, res: Response): Promise<Response> => {
-    return sendSuccess(res, await productService.getBySlug(req.params.slug as string));
+    return sendSuccess(
+      res,
+      await productService.getBySlug(req.params.slug as string, { trackView: true }),
+    );
   };
 
   // ── Admin ────────────────────────────────────────────────────────────────

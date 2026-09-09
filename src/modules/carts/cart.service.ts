@@ -8,7 +8,12 @@ import {
   findDeliveryOption,
   vatIncludedIn,
 } from '@modules/delivery';
-import { productRepository, type Product, type ProductVariant } from '@modules/products';
+import {
+  productMetricsService,
+  productRepository,
+  type Product,
+  type ProductVariant,
+} from '@modules/products';
 import { storageService } from '@services/storage.service';
 import type { Cart, CartItem } from './cart.model';
 import { cartRepository } from './cart.repository';
@@ -120,7 +125,10 @@ export class CartService {
     }
 
     const unitPrice = variant?.price ?? 0;
-    const heroKey = variant?.imageKeys?.[0] ?? product?.images?.[0]?.key;
+    // The chosen variant's own picture. There is no product-level gallery to
+    // fall back to any more, and falling back would have been wrong anyway:
+    // a bag line should show the shade the shopper actually picked.
+    const heroKey = variant?.imageKeys?.[0];
 
     return {
       id: String(item._id),
@@ -259,6 +267,12 @@ export class CartService {
     }
 
     await cart.save();
+
+    // Intent, weighted below a purchase but above a view, in the trending
+    // score. Not awaited into the response path — a metrics hiccup must not
+    // fail an add to cart.
+    void productMetricsService.recordAddToCart(input.productId, input.quantity);
+
     return this.toPublic(cart, DEFAULT_DELIVERY_OPTION_ID);
   }
 

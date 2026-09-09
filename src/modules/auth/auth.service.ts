@@ -136,8 +136,29 @@ export class AuthService {
     return this.buildAuthResponse(user);
   }
 
-  async logout(userId: string, refreshToken: string): Promise<void> {
-    await userRepository.revokeRefreshToken(userId, tokenHash(refreshToken));
+  /**
+   * Revokes one refresh token.
+   *
+   * Deliberately does not need a live access token. An access token lives 15
+   * minutes and a refresh token 30 days, so the overwhelmingly common way to
+   * sign out is from a tab whose access token expired hours ago — requiring
+   * one meant "log out" answered 401 and left the session alive on the server,
+   * which is the exact opposite of what the button promises.
+   *
+   * Presenting the refresh token is itself sufficient proof to revoke it: it
+   * is a secret, and the only thing this can do is destroy it. `userId` is
+   * used when a valid access token happened to accompany the request, purely
+   * to skip the lookup.
+   *
+   * Idempotent — signing out twice, or with an already-revoked token, is a
+   * success. Reporting "no such token" would tell an attacker which refresh
+   * tokens are live.
+   */
+  async logout(refreshToken: string, userId?: string): Promise<void> {
+    const hash = tokenHash(refreshToken);
+    const owner = userId ?? (await userRepository.findByRefreshTokenHash(hash))?.id;
+    if (!owner) return;
+    await userRepository.revokeRefreshToken(owner, hash);
   }
 
   async getMe(userId: string): Promise<PublicUser> {

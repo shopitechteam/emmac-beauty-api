@@ -3,7 +3,7 @@ import type { FilterQuery, HydratedDocument } from 'mongoose';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '@common/errors';
 import { cartService, type CartIdentity, type PublicCart } from '@modules/carts';
 import { deliveryFeeFor, findDeliveryOption, vatIncludedIn } from '@modules/delivery';
-import { productRepository } from '@modules/products';
+import { productMetricsService, productRepository } from '@modules/products';
 import { logger } from '@utils/logger';
 import type { PaginatedResult } from '@/types/api.types';
 import {
@@ -283,6 +283,17 @@ export class OrderService {
     // The cart is only emptied once the order is safely persisted.
     await cartService.clearById(cart.id as string);
 
+    // Demand is recorded at the moment of purchase, not at delivery: the
+    // signal is the decision to buy, and waiting days for fulfilment would
+    // make "trending this week" describe last week.
+    await productMetricsService.recordSale(
+      items.map((item) => ({
+        productId: String(item.product),
+        quantity: item.quantity,
+        lineTotal: item.lineTotal,
+      })),
+    );
+
     let payment = {
       accepted: true,
       message: 'Cash on delivery — pay when your order arrives',
@@ -391,6 +402,15 @@ export class OrderService {
 
     if (input.status === 'cancelled' && doc.stockCommitted) {
       await this.releaseStock(doc.items);
+      // A cancelled order is not demand; leaving it counted would let a
+      // cancelled bulk order park a product at the top of the bestsellers.
+      await productMetricsService.reverseSale(
+        doc.items.map((item) => ({
+          productId: String(item.product),
+          quantity: item.quantity,
+          lineTotal: item.lineTotal,
+        })),
+      );
       doc.stockCommitted = false;
       doc.cancelledAt = new Date();
       doc.cancellationReason = input.note;
@@ -478,6 +498,13 @@ export class OrderService {
 
     if (doc.stockCommitted) {
       await this.releaseStock(doc.items);
+      await productMetricsService.reverseSale(
+        doc.items.map((item) => ({
+          productId: String(item.product),
+          quantity: item.quantity,
+          lineTotal: item.lineTotal,
+        })),
+      );
       doc.stockCommitted = false;
     }
 

@@ -26,7 +26,9 @@ export class AuthController {
   };
 
   logout = async (req: Request, res: Response): Promise<Response> => {
-    await authService.logout(req.user?.id ?? '', (req.body as RefreshInput).refreshToken);
+    // `req.user` is optional here: the route uses optionalAuth, because the
+    // access token has usually expired by the time somebody signs out.
+    await authService.logout((req.body as RefreshInput).refreshToken, req.user?.id);
     return sendNoContent(res);
   };
 

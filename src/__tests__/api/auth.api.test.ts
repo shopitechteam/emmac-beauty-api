@@ -1,3 +1,4 @@
+import jwt from 'jsonwebtoken';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { env } from '@config/env.config';
 import { API_PREFIX, createTestClient } from '../helpers';
@@ -163,6 +164,91 @@ describe(`POST ${API_PREFIX}/auth/logout`, () => {
 
     expect(logout.status).toBe(204);
     expect(refresh.status).toBe(401);
+  });
+
+  /**
+   * The common case, and the one that used to fail.
+   *
+   * An access token lives 15 minutes and a refresh token 30 days, so almost
+   * every real sign-out happens from a tab whose access token expired long
+   * ago. Requiring one meant the button answered 401 and left the session
+   * alive on the server.
+   */
+  it('signs out with an expired access token', async () => {
+    const register = await client.post(`${API_PREFIX}/auth/register`).send(validRegisterPayload);
+    const { refreshToken } = register.body.data.tokens;
+
+    // A structurally valid token for this user that expired an hour ago.
+    const expired = jwt.sign(
+      { sub: register.body.data.user.id, type: 'access', roles: ['customer'] },
+      env.jwt.secret,
+      { expiresIn: '-1h' },
+    );
+
+    const logout = await client
+      .post(`${API_PREFIX}/auth/logout`)
+      .set('authorization', `Bearer ${expired}`)
+      .send({ refreshToken });
+
+    const refresh = await client.post(`${API_PREFIX}/auth/refresh`).send({ refreshToken });
+
+    expect(logout.status).toBe(204);
+    expect(refresh.status).toBe(401);
+  });
+
+  it('signs out with no access token at all', async () => {
+    const register = await client.post(`${API_PREFIX}/auth/register`).send(validRegisterPayload);
+    const { refreshToken } = register.body.data.tokens;
+
+    const logout = await client.post(`${API_PREFIX}/auth/logout`).send({ refreshToken });
+    const refresh = await client.post(`${API_PREFIX}/auth/refresh`).send({ refreshToken });
+
+    expect(logout.status).toBe(204);
+    expect(refresh.status).toBe(401);
+  });
+
+  // Idempotent on purpose: reporting "no such token" would tell an attacker
+  // which refresh tokens are still live.
+  it('succeeds when the token was already revoked', async () => {
+    const register = await client.post(`${API_PREFIX}/auth/register`).send(validRegisterPayload);
+    const { refreshToken } = register.body.data.tokens;
+
+    await client.post(`${API_PREFIX}/auth/logout`).send({ refreshToken });
+    const second = await client.post(`${API_PREFIX}/auth/logout`).send({ refreshToken });
+
+    expect(second.status).toBe(204);
+  });
+
+  it('revokes only the session it was given', async () => {
+    await client.post(`${API_PREFIX}/auth/register`).send(validRegisterPayload);
+
+    // The same account signed in on two devices.
+    const phone = await client
+      .post(`${API_PREFIX}/auth/login`)
+      .send({ email: validRegisterPayload.email, password: validRegisterPayload.password });
+    const laptop = await client
+      .post(`${API_PREFIX}/auth/login`)
+      .send({ email: validRegisterPayload.email, password: validRegisterPayload.password });
+
+    await client
+      .post(`${API_PREFIX}/auth/logout`)
+      .send({ refreshToken: phone.body.data.tokens.refreshToken });
+
+    // Signing out of one device must not sign the other out.
+    const laptopStillWorks = await client
+      .post(`${API_PREFIX}/auth/refresh`)
+      .send({ refreshToken: laptop.body.data.tokens.refreshToken });
+
+    expect(laptopStillWorks.status).toBe(200);
+  });
+
+  it('refuses a refresh token that belongs to nobody', async () => {
+    const response = await client
+      .post(`${API_PREFIX}/auth/logout`)
+      .send({ refreshToken: 'x'.repeat(64) });
+
+    // Still 204: the endpoint reveals nothing about which tokens exist.
+    expect(response.status).toBe(204);
   });
 });
 

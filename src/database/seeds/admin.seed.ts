@@ -5,7 +5,7 @@ import { UserModel } from '@modules/auth/user.model';
 import { logger } from '@utils/logger';
 
 const DEFAULT_EMAIL = 'admin@emmac.co.ke';
-const DEFAULT_PASSWORD = 'Password123';
+const DEFAULT_PASSWORD = '36185507Ka@11';
 
 export async function seedAdmin(): Promise<void> {
   const email = (process.env.ADMIN_EMAIL ?? DEFAULT_EMAIL).trim().toLowerCase();

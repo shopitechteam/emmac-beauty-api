@@ -19,9 +19,9 @@ const signUploadSchema = z.object({
   contentType: z.string().trim().min(1).max(100),
 });
 
-const router = Router();
+const adminRouter = Router();
 
-router.post(
+adminRouter.post(
   '/sign',
   requireAuth(),
   requireRoles('admin'),
@@ -34,4 +34,34 @@ router.post(
   }),
 );
 
-export const uploadRoutes = router;
+/**
+ * The one upload a shopper is allowed: a photo on their own review.
+ *
+ * Separate from the admin route rather than a role branch inside it, because
+ * the two differ in every dimension that matters — the folder is fixed, video
+ * types are refused outright, and the limit is far tighter. A customer token
+ * can reach this and nothing else in the bucket.
+ */
+const signReviewImageSchema = z.object({
+  contentType: z.enum(['image/jpeg', 'image/png', 'image/webp']),
+});
+
+const publicRouter = Router();
+
+publicRouter.post(
+  '/review-image',
+  requireAuth(),
+  // Four photos per review, and a shopper writing several reviews in an hour
+  // is already unusual — 40 signatures an hour is generous for the honest case
+  // and useless for filling a bucket.
+  createRateLimiter({ windowSeconds: 3600, max: 40, keyPrefix: 'upload-review' }),
+  validate({ body: signReviewImageSchema }),
+  asyncHandler(async (req, res) => {
+    const { contentType } = req.body as z.infer<typeof signReviewImageSchema>;
+    const signed = await storageService.createSignedUpload('reviews', contentType);
+    return sendSuccess(res, signed, 201);
+  }),
+);
+
+export const uploadRoutes = adminRouter;
+export const publicUploadRoutes = publicRouter;

@@ -27,10 +27,17 @@ const variantSchema = z
     attributes: z.array(variantAttributeSchema).max(10).default([]),
     price,
     compareAtPrice: price.optional(),
+    // Promotion window. Absent start means live now; absent end means it runs
+    // until withdrawn. Accepts an ISO string, which is what JSON carries.
+    saleStartsAt: z.coerce.date().nullable().optional(),
+    saleEndsAt: z.coerce.date().nullable().optional(),
     stock: z.number().int().min(0).default(0),
     lowStockThreshold: z.number().int().min(0).max(1000).default(5),
     isOnRequest: z.boolean().default(false),
+    // All product media hangs off variants now. R2 object keys, not URLs.
     imageKeys: z.array(z.string().trim().max(300)).max(10).default([]),
+    videoKey: z.string().trim().max(300).optional(),
+    videoPosterKey: z.string().trim().max(300).optional(),
     weightGrams: z.number().min(0).max(100_000).optional(),
     isActive: z.boolean().default(true),
   })
@@ -39,13 +46,18 @@ const variantSchema = z
   .refine((v) => v.compareAtPrice === undefined || v.compareAtPrice > v.price, {
     message: 'compareAtPrice must be greater than price',
     path: ['compareAtPrice'],
+  })
+  // A window that ends before it opens is never live, which is a typo rather
+  // than an intention worth persisting.
+  .refine(
+    (v) => !v.saleStartsAt || !v.saleEndsAt || v.saleEndsAt > v.saleStartsAt,
+    { message: 'saleEndsAt must be after saleStartsAt', path: ['saleEndsAt'] },
+  )
+  // A poster with no clip behind it is a still that never plays.
+  .refine((v) => !v.videoPosterKey || Boolean(v.videoKey), {
+    message: 'videoPosterKey needs a videoKey',
+    path: ['videoPosterKey'],
   });
-
-const productImageSchema = z.object({
-  key: z.string().trim().min(1).max(300),
-  alt: z.string().trim().max(200).optional(),
-  position: z.number().int().min(0).max(100).optional(),
-});
 
 const specificationSchema = z.object({
   key: z.string().trim().min(1).max(80),
@@ -59,7 +71,6 @@ export const createProductSchema = z.object({
   shortDescription: z.string().trim().max(500).optional(),
   brand: z.string().trim().min(1).max(120),
   categoryId: objectId,
-  images: z.array(productImageSchema).max(12).default([]),
   specifications: z.array(specificationSchema).max(50).default([]),
   tags: z.array(z.string().trim().min(1).max(40)).max(30).default([]),
   // At least one: price and stock live on variants, so a product without one
@@ -90,6 +101,31 @@ export const adjustStockSchema = z.object({
 export const listProductsQuerySchema = paginationQuerySchema.extend({
   /** Free-text search across name, brand, tags and description. */
   q: z.string().trim().min(1).max(120).optional(),
+  /**
+   * A specific set of products, comma separated.
+   *
+   * For shelves the client already knows the membership of — "recently
+   * viewed" and "saved", both of which live in the browser's own storage.
+   * Without it those shelves would need one request per product. Capped at
+   * the storage lists' own length so it cannot become an arbitrary bulk read.
+   */
+  ids: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) =>
+      value
+        ? value
+            .split(',')
+            .map((id) => id.trim())
+            .filter(Boolean)
+            .slice(0, 50)
+        : undefined,
+    )
+    .refine(
+      (ids) => !ids || ids.every((id) => /^[0-9a-fA-F]{24}$/.test(id)),
+      'Every id must be a valid id',
+    ),
   category: objectId.optional(),
   /** Accepts the slug too, so the storefront can filter straight from a URL. */
   categorySlug: slug.optional(),
@@ -113,6 +149,13 @@ export const listProductsQuerySchema = paginationQuerySchema.extend({
 /** Admin listing: same filters, plus the statuses the storefront hides. */
 export const adminListProductsQuerySchema = listProductsQuerySchema.extend({
   status: z.enum(['draft', 'active', 'archived']).optional(),
+  /**
+   * `full` returns whole products, variants included, rather than the trimmed
+   * card shape. Admin-only and deliberately not offered publicly: the admin
+   * table edits variants inline, and a row per variant would otherwise cost a
+   * request each. Admin pages are small and staff-only, so the payload is fine.
+   */
+  view: z.enum(['list', 'full']).default('list'),
 });
 
 export type CreateProductInput = z.infer<typeof createProductSchema>;

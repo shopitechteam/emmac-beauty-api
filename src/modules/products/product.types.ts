@@ -1,4 +1,16 @@
-import type { Specification, VariantAttribute } from './product.model';
+import type { ProductStatus, Specification, VariantAttribute } from './product.model';
+
+/** A resolved picture: a public URL plus the alt text the storefront renders. */
+export interface PublicImage {
+  url: string;
+  alt: string;
+}
+
+/** A resolved clip and its poster still. */
+export interface PublicVideo {
+  url: string;
+  posterUrl?: string;
+}
 
 /**
  * What the storefront shows about availability.
@@ -21,7 +33,12 @@ export interface PublicVariant {
   stock: number;
   stockState: StockState;
   isOnRequest: boolean;
+  /** Resolved URLs, in display order. The only media a product now has. */
   imageUrls: string[];
+  /** The same pictures with alt text, for anything that renders an <img>. */
+  images: PublicImage[];
+  /** This variant's own clip, or null. */
+  video?: PublicVideo | null;
   weightGrams?: number;
   isActive: boolean;
 }
@@ -40,8 +57,14 @@ export interface PublicProduct {
     name?: string;
     slug?: string;
   };
-  imageUrls: string[];
-  images: Array<{ url: string; alt?: string }>;
+  /**
+   * The first image of the first variant that has one.
+   *
+   * Products no longer own media — every picture belongs to a variant — but a
+   * single representative image is still needed for an og:image, a share card
+   * and structured data. Empty when no variant has been given a picture yet.
+   */
+  heroImageUrl: string;
   specifications: Specification[];
   tags: string[];
   variants: PublicVariant[];
@@ -49,14 +72,30 @@ export interface PublicProduct {
   maxPrice: number;
   inStock: boolean;
   stockState: StockState;
+  /** draft / active / archived. The admin needs it to manage publish state. */
+  status: ProductStatus;
   isFeatured: boolean;
   ratingAverage: number;
   reviewCount: number;
+  /** When it first became buyable. Null while it is still a draft. */
+  publishedAt?: Date | null;
+  isOnSale: boolean;
+  maxDiscountPercent: number;
+  /** Lifetime demand, for badges like "500+ sold". */
+  unitsSold: number;
   seoTitle?: string;
   seoDescription?: string;
   seoKeywords: string[];
   createdAt: Date;
   updatedAt: Date;
+}
+
+/** One carousel slide on a product card: a variant and how it looks. */
+export interface ProductCardMedia {
+  variantId: string;
+  /** The variant's attributes joined, e.g. "Shade Warm Beige". */
+  label: string;
+  imageUrl: string;
 }
 
 /**
@@ -72,7 +111,23 @@ export interface ProductListItem {
   brand: string;
   brandSlug: string;
   categoryId: string;
+  /** The hero image — first picture of the first variant that has one. */
   imageUrl: string;
+  /**
+   * One slide per variant, for the card's carousel.
+   *
+   * A shopper scanning a grid should be able to see that a lipstick comes in
+   * four shades without opening it, so each entry is a different variant
+   * rather than another angle of the same one. `label` is the variant's
+   * attributes joined — "Shade Warm Beige", "Size 30ml" — and is what the
+   * carousel captions each slide with.
+   *
+   * Only variants that actually have a picture appear, so the carousel never
+   * steps onto a blank slide.
+   */
+  variantMedia: ProductCardMedia[];
+  /** So a grid can badge a card without fetching the whole product. */
+  hasVideo: boolean;
   minPrice: number;
   maxPrice: number;
   /** The best `compareAtPrice` across variants, so a card can show a saving. */
@@ -80,9 +135,13 @@ export interface ProductListItem {
   discountPercent: number;
   inStock: boolean;
   stockState: StockState;
+  status: ProductStatus;
   variantCount: number;
   isFeatured: boolean;
   ratingAverage: number;
   reviewCount: number;
+  isOnSale: boolean;
+  unitsSold: number;
+  publishedAt?: Date | null;
   createdAt: Date;
 }

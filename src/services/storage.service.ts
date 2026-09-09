@@ -24,12 +24,32 @@ import { BadRequestError, ServiceUnavailableError } from '@common/errors';
  */
 
 /** What a browser is allowed to upload, and what extension each maps to. */
-const ALLOWED_CONTENT_TYPES: Record<string, string> = {
+const ALLOWED_IMAGE_TYPES: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
   'image/webp': 'webp',
   'image/avif': 'avif',
 };
+
+/**
+ * Product video. Deliberately narrow: these three cover every browser and
+ * phone camera worth supporting, and an open list would let an admin upload a
+ * container no shopper's browser can play.
+ */
+const ALLOWED_VIDEO_TYPES: Record<string, string> = {
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+};
+
+const ALLOWED_CONTENT_TYPES: Record<string, string> = {
+  ...ALLOWED_IMAGE_TYPES,
+  ...ALLOWED_VIDEO_TYPES,
+};
+
+export function isVideoType(contentType: string): boolean {
+  return contentType in ALLOWED_VIDEO_TYPES;
+}
 
 /**
  * 8 MB. Advisory: it is returned to the client so the admin UI can reject an
@@ -39,6 +59,18 @@ const ALLOWED_CONTENT_TYPES: Record<string, string> = {
  * not support — so treat a bucket-side lifecycle/size rule as the backstop.
  */
 export const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
+
+/**
+ * 120 MB for video. A product clip is short, but a phone shooting 4K produces
+ * far more per second than any still, so the image cap would reject almost
+ * every real recording.
+ */
+export const MAX_VIDEO_BYTES = 120 * 1024 * 1024;
+
+/** The cap that applies to a given upload. */
+export function maxBytesFor(contentType: string): number {
+  return isVideoType(contentType) ? MAX_VIDEO_BYTES : MAX_UPLOAD_BYTES;
+}
 
 let client: S3Client | undefined;
 
@@ -88,9 +120,10 @@ export class StorageService {
         `Unsupported image type. Allowed: ${Object.keys(ALLOWED_CONTENT_TYPES).join(', ')}`,
       );
     }
-    if (body.byteLength > MAX_UPLOAD_BYTES) {
+    const cap = maxBytesFor(contentType);
+    if (body.byteLength > cap) {
       throw new BadRequestError(
-        `Image is too large. Maximum ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))}MB`,
+        `File is too large. Maximum ${Math.round(cap / (1024 * 1024))}MB`,
       );
     }
 
@@ -148,7 +181,7 @@ export class StorageService {
       key,
       publicUrl: this.publicUrl(key),
       expiresInSeconds: env.r2.uploadUrlTtlSeconds,
-      maxBytes: MAX_UPLOAD_BYTES,
+      maxBytes: maxBytesFor(contentType),
       contentType,
     };
   }
@@ -169,12 +202,34 @@ export class StorageService {
       throw new BadRequestError('That image has not been uploaded yet');
     }
 
-    if (head.ContentType && !ALLOWED_CONTENT_TYPES[head.ContentType]) {
+    if (head.ContentType && !ALLOWED_IMAGE_TYPES[head.ContentType]) {
       throw new BadRequestError('That file is not a supported image type');
     }
     if ((head.ContentLength ?? 0) > MAX_UPLOAD_BYTES) {
       throw new BadRequestError(
         `Image is too large. Maximum ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))}MB`,
+      );
+    }
+  }
+
+  /**
+   * The same guarantee for a video: it really landed, it is a type a browser
+   * can play, and it is within the video cap rather than the image one.
+   */
+  async assertUploadedVideo(key: string): Promise<void> {
+    let head: { ContentLength?: number; ContentType?: string };
+    try {
+      head = await getClient().send(new HeadObjectCommand({ Bucket: env.r2.bucket, Key: key }));
+    } catch {
+      throw new BadRequestError('That video has not been uploaded yet');
+    }
+
+    if (head.ContentType && !ALLOWED_VIDEO_TYPES[head.ContentType]) {
+      throw new BadRequestError('That file is not a supported video type');
+    }
+    if ((head.ContentLength ?? 0) > MAX_VIDEO_BYTES) {
+      throw new BadRequestError(
+        `Video is too large. Maximum ${Math.round(MAX_VIDEO_BYTES / (1024 * 1024))}MB`,
       );
     }
   }

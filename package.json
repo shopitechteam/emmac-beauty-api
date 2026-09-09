@@ -24,7 +24,11 @@
     "typecheck": "tsc --noEmit",
     "seed:categories": "ts-node -r tsconfig-paths/register src/database/seeds/categories.seed.ts",
     "seed:category-images": "ts-node -r tsconfig-paths/register src/database/seeds/category-images.seed.ts",
+    "seed:collections": "ts-node -r tsconfig-paths/register src/database/seeds/collections.seed.ts",
+    "job:trending": "ts-node -r tsconfig-paths/register src/jobs/recompute-trending.job.ts",
     "seed:admin": "ts-node -r tsconfig-paths/register src/database/seeds/admin.seed.ts",
+    "seed:reviews": "ts-node -r tsconfig-paths/register src/database/seeds/reviews.seed.ts",
+    "migrate:variant-media": "ts-node -r tsconfig-paths/register src/database/migrations/move-media-to-variants.ts",
     "test:unit": "vitest run src/__tests__/unit",
     "test:integration": "vitest run src/__tests__/integration",
     "test:api": "vitest run src/__tests__/api"

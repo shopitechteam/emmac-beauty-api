@@ -5,6 +5,7 @@ import { storageService } from '@services/storage.service';
 import type { PaginatedResult } from '@/types/api.types';
 import { slugify } from '@modules/categories';
 import { ProductModel, type Product, type ProductVariant } from './product.model';
+import { productMetricsService } from './product-metrics.service';
 import { productRepository } from './product.repository';
 import type {
   AdminListProductsQuery,
@@ -38,6 +39,10 @@ export class ProductService {
     minPrice: number;
     maxPrice: number;
     inStock: boolean;
+    isOnSale: boolean;
+    maxDiscountPercent: number;
+    saleStartsAt: Date | null;
+    saleEndsAt: Date | null;
   } {
     const sellable = variants.filter((v) => v.isActive);
     // An all-inactive product still needs a price to sort by, so fall back to
@@ -45,10 +50,33 @@ export class ProductService {
     const priced = sellable.length > 0 ? sellable : variants;
     const prices = priced.map((v) => v.price);
 
+    // A genuine markdown, not merely a `compareAtPrice` that happens to be set.
+    const discounted = sellable.filter(
+      (v) => v.compareAtPrice !== undefined && v.compareAtPrice !== null && v.compareAtPrice > v.price,
+    );
+
+    const maxDiscountPercent = discounted.reduce((deepest, v) => {
+      const percent = Math.round(((v.compareAtPrice as number) - v.price) / (v.compareAtPrice as number) * 100);
+      return Math.max(deepest, percent);
+    }, 0);
+
+    // The union of the promotion windows: a single variant with no start means
+    // the product is on offer now, and one with no end means it stays on offer.
+    const starts = discounted.map((v) => v.saleStartsAt ?? null);
+    const ends = discounted.map((v) => v.saleEndsAt ?? null);
+
     return {
       minPrice: prices.length > 0 ? Math.min(...prices) : 0,
       maxPrice: prices.length > 0 ? Math.max(...prices) : 0,
       inStock: sellable.some((v) => v.stock > 0 || v.isOnRequest),
+      isOnSale: discounted.length > 0,
+      maxDiscountPercent,
+      saleStartsAt: starts.some((d) => d === null)
+        ? null
+        : starts.reduce<Date | null>((min, d) => (!min || (d && d < min) ? d : min), null),
+      saleEndsAt: ends.some((d) => d === null)
+        ? null
+        : ends.reduce<Date | null>((max, d) => (!max || (d && d > max) ? d : max), null),
     };
   }
 
@@ -62,7 +90,21 @@ export class ProductService {
 
   // ── Serialization ────────────────────────────────────────────────────────
 
-  private toPublicVariant(variant: ProductVariant): PublicVariant {
+  /**
+   * Alt text for a variant's picture.
+   *
+   * Built from the product and the variant's own attributes — "PawPaw Oil,
+   * Size 700ml" — because variant images carry no stored alt of their own and
+   * an empty `alt` is invisible to a screen reader and worthless to search.
+   */
+  private variantAlt(productName: string, variant: ProductVariant): string {
+    const attrs = (variant.attributes ?? [])
+      .map((a) => `${a.name} ${a.value}`)
+      .join(', ');
+    return attrs ? `${productName}, ${attrs}` : productName;
+  }
+
+  private toPublicVariant(variant: ProductVariant, productName = ''): PublicVariant {
     const discount =
       variant.compareAtPrice && variant.compareAtPrice > variant.price
         ? variant.compareAtPrice - variant.price
@@ -83,14 +125,40 @@ export class ProductService {
       stockState: variantStockState(variant),
       isOnRequest: variant.isOnRequest,
       imageUrls: (variant.imageKeys ?? []).map((key) => storageService.publicUrl(key)),
+      images: (variant.imageKeys ?? []).map((key) => ({
+        url: storageService.publicUrl(key),
+        alt: this.variantAlt(productName, variant),
+      })),
+      video: variant.videoKey
+        ? {
+            url: storageService.publicUrl(variant.videoKey),
+            posterUrl: variant.videoPosterKey
+              ? storageService.publicUrl(variant.videoPosterKey)
+              : undefined,
+          }
+        : null,
       weightGrams: variant.weightGrams,
       isActive: variant.isActive,
     };
   }
 
+  /**
+   * The first picture on the first variant that has one.
+   *
+   * Products own no media any more, but an og:image, a share card and the
+   * structured data all need a single representative picture.
+   */
+  private heroKey(variants: ProductVariant[]): string | undefined {
+    for (const variant of variants) {
+      const key = (variant.imageKeys ?? [])[0];
+      if (key) return key;
+    }
+    return undefined;
+  }
+
   /** Document → wire shape. R2 keys never leave the API. */
   toPublic(doc: HydratedDocument<Product>): PublicProduct {
-    const images = [...(doc.images ?? [])].sort((a, b) => a.position - b.position);
+    const variants = doc.variants ?? [];
 
     // Populated when the caller asked for it; otherwise only the id is known.
     const category = doc.category as unknown as
@@ -110,21 +178,22 @@ export class ProductService {
         name: category?.name,
         slug: category?.slug,
       },
-      imageUrls: images.map((img) => storageService.publicUrl(img.key)),
-      images: images.map((img) => ({
-        url: storageService.publicUrl(img.key),
-        alt: img.alt,
-      })),
+      heroImageUrl: storageService.publicUrl(this.heroKey(variants)),
       specifications: doc.specifications ?? [],
       tags: doc.tags ?? [],
-      variants: (doc.variants ?? []).map((v) => this.toPublicVariant(v)),
+      variants: variants.map((v) => this.toPublicVariant(v, doc.name)),
       minPrice: doc.minPrice,
       maxPrice: doc.maxPrice,
       inStock: doc.inStock,
-      stockState: this.productStockState(doc.variants ?? []),
+      stockState: this.productStockState(variants),
+      status: doc.status,
       isFeatured: doc.isFeatured,
       ratingAverage: doc.ratingAverage,
       reviewCount: doc.reviewCount,
+      publishedAt: doc.publishedAt,
+      isOnSale: doc.isOnSale,
+      maxDiscountPercent: doc.maxDiscountPercent,
+      unitsSold: doc.stats?.unitsSold ?? 0,
       seoTitle: doc.seoTitle,
       seoDescription: doc.seoDescription,
       seoKeywords: doc.seoKeywords ?? [],
@@ -135,7 +204,16 @@ export class ProductService {
 
   toListItem(doc: HydratedDocument<Product>): ProductListItem {
     const variants = doc.variants ?? [];
-    const hero = [...(doc.images ?? [])].sort((a, b) => a.position - b.position)[0];
+
+    // One slide per variant that has a picture, so a grid card can show the
+    // shades or sizes without the shopper opening the product.
+    const variantMedia = variants
+      .filter((v) => v.isActive && (v.imageKeys ?? []).length > 0)
+      .map((v) => ({
+        variantId: String(v._id),
+        label: (v.attributes ?? []).map((a) => `${a.name} ${a.value}`).join(', '),
+        imageUrl: storageService.publicUrl((v.imageKeys ?? [])[0]),
+      }));
 
     // The deepest genuine discount across variants — that is the number a card
     // advertises, and it has to come from a variant that is actually cheaper.
@@ -153,7 +231,9 @@ export class ProductService {
       brand: doc.brand,
       brandSlug: doc.brandSlug,
       categoryId: String(doc.category),
-      imageUrl: storageService.publicUrl(hero?.key),
+      imageUrl: variantMedia[0]?.imageUrl ?? storageService.publicUrl(this.heroKey(variants)),
+      variantMedia,
+      hasVideo: variants.some((v) => Boolean(v.videoKey)),
       minPrice: doc.minPrice,
       maxPrice: doc.maxPrice,
       compareAtPrice: best?.compareAtPrice,
@@ -162,10 +242,14 @@ export class ProductService {
         : 0,
       inStock: doc.inStock,
       stockState: this.productStockState(variants),
+      status: doc.status,
       variantCount: variants.filter((v) => v.isActive).length,
       isFeatured: doc.isFeatured,
       ratingAverage: doc.ratingAverage,
       reviewCount: doc.reviewCount,
+      isOnSale: doc.isOnSale,
+      unitsSold: doc.stats?.unitsSold ?? 0,
+      publishedAt: doc.publishedAt,
       createdAt: doc.createdAt,
     };
   }
@@ -187,6 +271,9 @@ export class ProductService {
     }
 
     if (query.q) filter.$text = { $search: query.q };
+    // An explicit set still passes every other guard below, so an archived or
+    // draft product cannot be pulled into the storefront by asking for it.
+    if (query.ids) filter._id = { $in: query.ids };
     if (query.category) filter.category = query.category;
 
     if (query.categorySlug) {
@@ -234,21 +321,28 @@ export class ProductService {
   async list(
     query: ListProductsQuery | AdminListProductsQuery,
     { includeHidden = false }: { includeHidden?: boolean } = {},
-  ): Promise<PaginatedResult<ProductListItem>> {
+  ): Promise<PaginatedResult<ProductListItem | PublicProduct>> {
     const filter = await this.buildFilter(query, { includeHidden });
+    const full = includeHidden && (query as AdminListProductsQuery).view === 'full';
+
     const result = await productRepository.findPage(
       filter,
       { page: query.page, limit: query.limit },
       this.sortFor(query),
+      // Only the full view renders a category name, so only it pays for the join.
+      { populateCategory: full },
     );
 
     return {
-      data: result.data.map((doc) => this.toListItem(doc)),
+      data: result.data.map((doc) => (full ? this.toPublic(doc) : this.toListItem(doc))),
       meta: result.meta,
     };
   }
 
-  async getBySlug(slug: string, { includeHidden = false } = {}): Promise<PublicProduct> {
+  async getBySlug(
+    slug: string,
+    { includeHidden = false, trackView = false } = {},
+  ): Promise<PublicProduct> {
     const doc = await ProductModel.findOne({ slug: slug.toLowerCase() })
       .populate('category', 'name slug')
       .exec();
@@ -257,6 +351,11 @@ export class ProductService {
     // A draft product is a 404 to the storefront, not a 403 — its existence is
     // not something an anonymous visitor should be able to probe for.
     if (!includeHidden && doc.status !== 'active') throw new NotFoundError('Product');
+
+    // Not awaited: a view is a weak signal and must never delay or fail the
+    // page it is measuring. Admin previews are excluded so staff browsing the
+    // catalogue cannot manufacture a trend.
+    if (trackView) void productMetricsService.recordView(doc.id as string);
 
     return this.toPublic(doc);
   }
@@ -301,23 +400,43 @@ export class ProductService {
     }
   }
 
-  /** Confirms every referenced image really landed in R2 before recording it. */
-  private async assertImagesUploaded(input: {
-    images?: Array<{ key: string }>;
-    variants?: Array<{ imageKeys?: string[] }>;
+  /**
+   * Confirms every referenced file really landed in R2 before recording it.
+   *
+   * All of it hangs off variants now: a product owns no media of its own.
+   */
+  private async assertMediaUploaded(input: {
+    variants?: Array<{ imageKeys?: string[]; videoKey?: string; videoPosterKey?: string }>;
   }): Promise<void> {
-    const keys = [
-      ...(input.images ?? []).map((img) => img.key),
-      ...(input.variants ?? []).flatMap((v) => v.imageKeys ?? []),
+    const variants = input.variants ?? [];
+
+    const imageKeys = [
+      ...variants.flatMap((v) => v.imageKeys ?? []),
+      // A poster is a still, so it is held to the image rules and cap.
+      ...variants.flatMap((v) => (v.videoPosterKey ? [v.videoPosterKey] : [])),
     ];
-    await Promise.all(keys.map((key) => storageService.assertUploadedImage(key)));
+    const videoKeys = variants.flatMap((v) => (v.videoKey ? [v.videoKey] : []));
+
+    await Promise.all([
+      ...imageKeys.map((key) => storageService.assertUploadedImage(key)),
+      ...videoKeys.map((key) => storageService.assertUploadedVideo(key)),
+    ]);
+  }
+
+  /** Every R2 key a product references, across all its variants. */
+  private mediaKeysOf(variants: ProductVariant[] = []): string[] {
+    return variants.flatMap((v) => [
+      ...(v.imageKeys ?? []),
+      ...(v.videoKey ? [v.videoKey] : []),
+      ...(v.videoPosterKey ? [v.videoPosterKey] : []),
+    ]);
   }
 
   async create(input: CreateProductInput): Promise<PublicProduct> {
     await this.assertCategoryExists(input.categoryId);
     const slug = await this.resolveSlug(input.name, input.slug);
     await this.assertSkusFree(input.variants);
-    await this.assertImagesUploaded(input);
+    await this.assertMediaUploaded(input);
 
     const variants = input.variants as unknown as ProductVariant[];
     const derived = this.deriveFromVariants(variants);
@@ -327,10 +446,12 @@ export class ProductService {
       slug,
       brandSlug: slugify(input.brand),
       category: input.categoryId as never,
-      images: (input.images ?? []).map((img, i) => ({ ...img, position: img.position ?? i })),
       variants,
       ...derived,
       status: input.status ?? 'draft',
+      // Stamped only when the product is actually buyable; a draft has not
+      // "arrived" yet, and dating it now would burn its new-arrivals window.
+      publishedAt: input.status === 'active' ? new Date() : null,
       isFeatured: input.isFeatured ?? false,
       seoKeywords: input.seoKeywords ?? [],
     } as never);
@@ -360,8 +481,10 @@ export class ProductService {
 
     if (input.brand !== undefined) patch.brandSlug = slugify(input.brand);
 
-    if (input.images !== undefined) {
-      patch.images = input.images.map((img, i) => ({ ...img, position: img.position ?? i }));
+    // First publish stamps the arrival date; later edits never re-stamp it, or
+    // a typo fix would send an old product back to the top of "new arrivals".
+    if (input.status === 'active' && !existing.publishedAt) {
+      patch.publishedAt = new Date();
     }
 
     if (input.variants !== undefined) {
@@ -384,16 +507,17 @@ export class ProductService {
       Object.assign(patch, this.deriveFromVariants(variants));
     }
 
-    await this.assertImagesUploaded(input);
+    await this.assertMediaUploaded(input);
 
     const updated = await productRepository.updateById(id, patch as never);
     if (!updated) throw new NotFoundError('Product');
 
     // Only once the new keys are safely persisted, so a failed save cannot
-    // delete images that are still in use.
-    if (input.images !== undefined) {
-      const kept = new Set(input.images.map((img) => img.key));
-      const orphaned = (existing.images ?? []).map((i) => i.key).filter((key) => !kept.has(key));
+    // delete media that is still in use. Variants are replaced wholesale, so
+    // anything the old set referenced and the new one does not is orphaned.
+    if (input.variants !== undefined) {
+      const kept = new Set(this.mediaKeysOf(updated.variants));
+      const orphaned = this.mediaKeysOf(existing.variants).filter((key) => !kept.has(key));
       await Promise.all(orphaned.map((key) => storageService.deleteObject(key)));
     }
 
@@ -406,10 +530,7 @@ export class ProductService {
 
     await productRepository.deleteById(id);
 
-    const keys = [
-      ...(existing.images ?? []).map((img) => img.key),
-      ...(existing.variants ?? []).flatMap((v) => v.imageKeys ?? []),
-    ];
+    const keys = this.mediaKeysOf(existing.variants);
     await Promise.all(keys.map((key) => storageService.deleteObject(key)));
   }
 

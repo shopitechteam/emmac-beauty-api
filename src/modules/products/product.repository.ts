@@ -1,5 +1,6 @@
 import type { FilterQuery, HydratedDocument, SortOrder } from 'mongoose';
 import { BaseRepository } from '@repositories/base.repository';
+import { buildPaginationMeta, normalizePagination } from '@utils/pagination';
 import type { PaginatedResult, PaginationParams } from '@/types/api.types';
 import { ProductModel, type Product } from './product.model';
 
@@ -39,12 +40,40 @@ export class ProductRepository extends BaseRepository<Product> {
     return [...taken];
   }
 
-  findPage(
+  /**
+   * A page of products, optionally with the category resolved.
+   *
+   * `populateCategory` exists for the admin's full view, which shows a
+   * category name per row: without it every row would read "Uncategorised",
+   * and resolving them client-side would be a request per product.
+   */
+  async findPage(
     filter: FilterQuery<Product>,
     pagination: Partial<PaginationParams>,
     sort: Record<string, SortOrder>,
+    { populateCategory = false }: { populateCategory?: boolean } = {},
   ): Promise<PaginatedResult<HydratedDocument<Product>>> {
-    return this.findPaginated(filter, pagination, sort);
+    if (!populateCategory) return this.findPaginated(filter, pagination, sort);
+
+    const { page, limit, skip } = normalizePagination(pagination);
+
+    // The count runs alongside the page query, so the extra data costs one
+    // round trip's latency rather than two.
+    const [data, total] = await Promise.all([
+      this.model
+        .find(filter)
+        .populate('category', 'name slug')
+        .sort(sort)
+        .skip(skip)
+        .limit(limit)
+        .exec(),
+      this.model.countDocuments(filter).exec(),
+    ]);
+
+    return {
+      data: data as HydratedDocument<Product>[],
+      meta: buildPaginationMeta(total, page, limit),
+    };
   }
 
   /** The distinct brands present in a filtered set, for the browse facets. */

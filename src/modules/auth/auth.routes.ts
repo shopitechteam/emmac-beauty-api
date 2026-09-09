@@ -1,6 +1,6 @@
 import { Router, type RequestHandler } from 'express';
 import { passport } from '@auth/passport';
-import { requireAuth } from '@auth/auth.middleware';
+import { optionalAuth, requireAuth } from '@auth/auth.middleware';
 import { env } from '@config/env.config';
 import { ServiceUnavailableError } from '@common/errors';
 import { asyncHandler, createRateLimiter, validate } from '@middleware/index';
@@ -60,10 +60,13 @@ router.post(
   asyncHandler(authController.refresh),
 );
 
+// `optionalAuth`, not `requireAuth`: signing out must work from a tab whose
+// 15-minute access token expired hours ago. The refresh token in the body is
+// the credential, and revoking it is the only thing this endpoint can do.
 router.post(
   '/logout',
   validate({ body: logoutSchema }),
-  requireAuth(),
+  optionalAuth(),
   asyncHandler(authController.logout),
 );
 
