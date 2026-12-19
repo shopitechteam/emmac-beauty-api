@@ -1,7 +1,7 @@
-node_modules/
-dist/
-coverage/
-*.tsbuildinfo
+/bin/
+*.test
+*.out
+coverage.out
 
 .env
 .env.*

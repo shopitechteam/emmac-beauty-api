@@ -1,0 +1,163 @@
+package catalog
+
+import (
+	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"math"
+	"time"
+
+	"github.com/emmac-bebox/emmac-bebox-api/internal/api/httpx"
+	"github.com/emmac-bebox/emmac-bebox-api/internal/service"
+)
+
+type Variant struct {
+	ID                bson.ObjectID `bson:"_id"`
+	SKU               string        `bson:"sku"`
+	Attributes        []bson.M      `bson:"attributes"`
+	Price             int           `bson:"price"`
+	CompareAtPrice    int           `bson:"compareAtPrice"`
+	Stock             int           `bson:"stock"`
+	LowStockThreshold int           `bson:"lowStockThreshold"`
+	IsOnRequest       bool          `bson:"isOnRequest"`
+	ImageKeys         []string      `bson:"imageKeys"`
+	VideoKey          string        `bson:"videoKey"`
+	VideoPosterKey    string        `bson:"videoPosterKey"`
+	WeightGrams       int           `bson:"weightGrams"`
+	IsActive          bool          `bson:"isActive"`
+}
+type Product struct {
+	ID                 bson.ObjectID `bson:"_id"`
+	Name               string        `bson:"name"`
+	Slug               string        `bson:"slug"`
+	Description        string        `bson:"description"`
+	ShortDescription   string        `bson:"shortDescription"`
+	Brand              string        `bson:"brand"`
+	BrandSlug          string        `bson:"brandSlug"`
+	Category           bson.ObjectID `bson:"category"`
+	Specifications     []bson.M      `bson:"specifications"`
+	Tags               []string      `bson:"tags"`
+	Variants           []Variant     `bson:"variants"`
+	MinPrice           int           `bson:"minPrice"`
+	MaxPrice           int           `bson:"maxPrice"`
+	InStock            bool          `bson:"inStock"`
+	Status             string        `bson:"status"`
+	IsFeatured         bool          `bson:"isFeatured"`
+	RatingAverage      float64       `bson:"ratingAverage"`
+	ReviewCount        int           `bson:"reviewCount"`
+	PublishedAt        *time.Time    `bson:"publishedAt"`
+	IsOnSale           bool          `bson:"isOnSale"`
+	MaxDiscountPercent int           `bson:"maxDiscountPercent"`
+	Stats              bson.M        `bson:"stats"`
+	SEOTitle           string        `bson:"seoTitle"`
+	SEODescription     string        `bson:"seoDescription"`
+	SEOKeywords        []string      `bson:"seoKeywords"`
+	CreatedAt          time.Time     `bson:"createdAt"`
+	UpdatedAt          time.Time     `bson:"updatedAt"`
+}
+
+func (a *Handler) mediaURL(key string) string {
+	return service.NewStorage(a.cfg).PublicURL(key)
+}
+func stockState(v Variant) string {
+	if v.Stock > 0 {
+		if v.Stock <= v.LowStockThreshold {
+			return "low"
+		}
+		return "in"
+	}
+	if v.IsOnRequest {
+		return "onRequest"
+	}
+	return "out"
+}
+func (a *Handler) publicVariant(p Product, v Variant) gin.H {
+	images, urls := []gin.H{}, []string{}
+	for _, key := range v.ImageKeys {
+		url := a.mediaURL(key)
+		urls = append(urls, url)
+		images = append(images, gin.H{"url": url, "alt": p.Name})
+	}
+	discount := 0
+	if v.CompareAtPrice > v.Price {
+		discount = v.CompareAtPrice - v.Price
+	}
+	percent := 0
+	if discount > 0 {
+		percent = int(math.Round(float64(discount) * 100 / float64(v.CompareAtPrice)))
+	}
+	var video any
+	if v.VideoKey != "" {
+		video = gin.H{"url": a.mediaURL(v.VideoKey), "posterUrl": a.mediaURL(v.VideoPosterKey)}
+	}
+	return gin.H{"id": v.ID.Hex(), "sku": v.SKU, "attributes": httpx.NonNil(v.Attributes), "price": v.Price, "compareAtPrice": v.CompareAtPrice, "discount": discount, "discountPercent": percent, "stock": v.Stock, "stockState": stockState(v), "isOnRequest": v.IsOnRequest, "imageUrls": urls, "images": images, "video": video, "weightGrams": v.WeightGrams, "isActive": v.IsActive}
+}
+func (a *Handler) publicProduct(p Product) gin.H {
+	variants := []gin.H{}
+	hero := ""
+	rank := map[string]int{"out": 0, "onRequest": 1, "low": 2, "in": 3}
+	state := "out"
+	for _, v := range p.Variants {
+		variants = append(variants, a.publicVariant(p, v))
+		if hero == "" && len(v.ImageKeys) > 0 {
+			hero = v.ImageKeys[0]
+		}
+		if v.IsActive && rank[stockState(v)] > rank[state] {
+			state = stockState(v)
+		}
+	}
+	unitsSold := 0
+	if n, ok := p.Stats["unitsSold"].(int32); ok {
+		unitsSold = int(n)
+	}
+	if n, ok := p.Stats["unitsSold"].(int64); ok {
+		unitsSold = int(n)
+	}
+	return gin.H{"id": p.ID.Hex(), "name": p.Name, "slug": p.Slug, "description": p.Description, "shortDescription": p.ShortDescription, "brand": p.Brand, "brandSlug": p.BrandSlug, "category": gin.H{"id": p.Category.Hex()}, "heroImageUrl": a.mediaURL(hero), "specifications": httpx.NonNil(p.Specifications), "tags": httpx.NonNil(p.Tags), "variants": variants, "minPrice": p.MinPrice, "maxPrice": p.MaxPrice, "inStock": p.InStock, "stockState": state, "status": p.Status, "isFeatured": p.IsFeatured, "ratingAverage": p.RatingAverage, "reviewCount": p.ReviewCount, "publishedAt": p.PublishedAt, "isOnSale": p.IsOnSale, "maxDiscountPercent": p.MaxDiscountPercent, "unitsSold": unitsSold, "seoTitle": p.SEOTitle, "seoDescription": p.SEODescription, "seoKeywords": httpx.NonNil(p.SEOKeywords), "createdAt": p.CreatedAt, "updatedAt": p.UpdatedAt}
+}
+func (a *Handler) productCard(p Product) gin.H {
+	media := []gin.H{}
+	image := ""
+	hasVideo := false
+	state := "out"
+	rank := map[string]int{"out": 0, "onRequest": 1, "low": 2, "in": 3}
+	compare := 0
+	for _, v := range p.Variants {
+		if v.IsActive && len(v.ImageKeys) > 0 {
+			label := ""
+			for _, x := range v.Attributes {
+				if label != "" {
+					label += ", "
+				}
+				label += stringValue(x["name"]) + " " + stringValue(x["value"])
+			}
+			url := a.mediaURL(v.ImageKeys[0])
+			if image == "" {
+				image = url
+			}
+			media = append(media, gin.H{"variantId": v.ID.Hex(), "label": label, "imageUrl": url})
+		}
+		if v.VideoKey != "" {
+			hasVideo = true
+		}
+		if v.IsActive && rank[stockState(v)] > rank[state] {
+			state = stockState(v)
+		}
+		if v.IsActive && v.CompareAtPrice > v.Price && v.CompareAtPrice > compare {
+			compare = v.CompareAtPrice
+		}
+	}
+	units := 0
+	if n, ok := p.Stats["unitsSold"].(int32); ok {
+		units = int(n)
+	}
+	if n, ok := p.Stats["unitsSold"].(int64); ok {
+		units = int(n)
+	}
+	active := 0
+	for _, v := range p.Variants {
+		if v.IsActive {
+			active++
+		}
+	}
+	return gin.H{"id": p.ID.Hex(), "name": p.Name, "slug": p.Slug, "brand": p.Brand, "brandSlug": p.BrandSlug, "categoryId": p.Category.Hex(), "imageUrl": image, "variantMedia": media, "hasVideo": hasVideo, "minPrice": p.MinPrice, "maxPrice": p.MaxPrice, "compareAtPrice": compare, "discountPercent": p.MaxDiscountPercent, "inStock": p.InStock, "stockState": state, "status": p.Status, "variantCount": active, "unitsSold": units, "publishedAt": p.PublishedAt, "isFeatured": p.IsFeatured, "ratingAverage": p.RatingAverage, "reviewCount": p.ReviewCount, "isOnSale": p.IsOnSale, "createdAt": p.CreatedAt}
+}
