@@ -14,7 +14,7 @@ import (
 
 func (a *Handler) authResponse(c *gin.Context, u user) (gin.H, error) {
 	now := time.Now().UTC()
-	access, err := a.auth.AccessToken(u.ID.Hex(), u.Email, u.Roles, a.cfg.AccessTTL)
+	access, err := a.auth.AccessToken(u.ID.Hex(), u.Email, u.Roles, u.SessionVersion, a.cfg.AccessTTL)
 	if err != nil {
 		return nil, err
 	}

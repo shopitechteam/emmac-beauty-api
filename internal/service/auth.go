@@ -15,9 +15,10 @@ import (
 )
 
 type AccessClaims struct {
-	Email string   `json:"email"`
-	Roles []string `json:"roles"`
-	Type  string   `json:"type"`
+	Email   string   `json:"email"`
+	Roles   []string `json:"roles"`
+	Type    string   `json:"type"`
+	Version int      `json:"v"`
 	jwt.RegisteredClaims
 }
 
@@ -30,9 +31,9 @@ func NewAuth(secret string, bcryptCost int) Auth {
 	return Auth{secret: []byte(secret), bcryptCost: bcryptCost}
 }
 
-func (s Auth) AccessToken(userID, email string, roles []string, ttl time.Duration) (string, error) {
+func (s Auth) AccessToken(userID, email string, roles []string, version int, ttl time.Duration) (string, error) {
 	now := time.Now().UTC()
-	claims := AccessClaims{Email: email, Roles: roles, Type: "access", RegisteredClaims: jwt.RegisteredClaims{Subject: userID, IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(ttl))}}
+	claims := AccessClaims{Email: email, Roles: roles, Type: "access", Version: version, RegisteredClaims: jwt.RegisteredClaims{Subject: userID, IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(ttl))}}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.secret)
 }
 

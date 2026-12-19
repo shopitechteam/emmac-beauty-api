@@ -37,6 +37,10 @@ func (a *Handler) Require() gin.HandlerFunc {
 			httpx.Internal(c, err)
 			return
 		}
+		if claims.Version != u.SessionVersion {
+			httpx.Failure(c, 401, "UNAUTHORIZED", "Authentication required")
+			return
+		}
 		c.Set("user", u)
 		c.Next()
 	}
@@ -51,7 +55,7 @@ func (a *Handler) Optional() gin.HandlerFunc {
 			claims, err := a.auth.ParseAccessToken(strings.TrimPrefix(header, "Bearer "))
 			if err == nil {
 				if id, parseErr := bson.ObjectIDFromHex(claims.Subject); parseErr == nil {
-					if u, findErr := a.store.Users().ActiveByID(c.Request.Context(), id); findErr == nil {
+					if u, findErr := a.store.Users().ActiveByID(c.Request.Context(), id); findErr == nil && claims.Version == u.SessionVersion {
 						c.Set("user", u)
 					}
 				}

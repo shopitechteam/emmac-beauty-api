@@ -25,17 +25,18 @@ type SavedAddress struct {
 }
 
 type User struct {
-	ID            bson.ObjectID   `bson:"_id"`
-	Email         string          `bson:"email"`
-	PasswordHash  string          `bson:"passwordHash"`
-	FirstName     string          `bson:"firstName"`
-	LastName      string          `bson:"lastName"`
-	Phone         string          `bson:"phone"`
-	Addresses     []SavedAddress  `bson:"addresses"`
-	Roles         []string        `bson:"roles"`
-	Status        string          `bson:"status"`
-	EmailVerified bool            `bson:"emailVerified"`
-	RefreshTokens []RefreshRecord `bson:"refreshTokens"`
-	CreatedAt     time.Time       `bson:"createdAt"`
-	UpdatedAt     time.Time       `bson:"updatedAt"`
+	ID             bson.ObjectID   `bson:"_id"`
+	Email          string          `bson:"email"`
+	PasswordHash   string          `bson:"passwordHash"`
+	FirstName      string          `bson:"firstName"`
+	LastName       string          `bson:"lastName"`
+	Phone          string          `bson:"phone"`
+	Addresses      []SavedAddress  `bson:"addresses"`
+	Roles          []string        `bson:"roles"`
+	Status         string          `bson:"status"`
+	EmailVerified  bool            `bson:"emailVerified"`
+	RefreshTokens  []RefreshRecord `bson:"refreshTokens"`
+	SessionVersion int             `bson:"sessionVersion"`
+	CreatedAt      time.Time       `bson:"createdAt"`
+	UpdatedAt      time.Time       `bson:"updatedAt"`
 }

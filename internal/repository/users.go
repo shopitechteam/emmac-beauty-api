@@ -32,7 +32,7 @@ func (r Users) ByRefreshHash(ctx context.Context, hash string) (domain.User, err
 }
 
 func (r Users) CreateLocal(ctx context.Context, user domain.User) error {
-	_, err := r.store.Collection("users").InsertOne(ctx, bson.M{"_id": user.ID, "email": user.Email, "passwordHash": user.PasswordHash, "firstName": user.FirstName, "lastName": user.LastName, "phone": user.Phone, "roles": user.Roles, "status": user.Status, "emailVerified": false, "refreshTokens": bson.A{}, "createdAt": user.CreatedAt, "updatedAt": user.UpdatedAt})
+	_, err := r.store.Collection("users").InsertOne(ctx, bson.M{"_id": user.ID, "email": user.Email, "passwordHash": user.PasswordHash, "firstName": user.FirstName, "lastName": user.LastName, "phone": user.Phone, "roles": user.Roles, "status": user.Status, "emailVerified": false, "refreshTokens": bson.A{}, "sessionVersion": 0, "createdAt": user.CreatedAt, "updatedAt": user.UpdatedAt})
 	return err
 }
 
@@ -71,7 +71,7 @@ func (r Users) ReplaceAddresses(ctx context.Context, id bson.ObjectID, addresses
 }
 
 func (r Users) ChangePassword(ctx context.Context, id bson.ObjectID, hash string) error {
-	_, err := r.store.Collection("users").UpdateOne(ctx, bson.M{"_id": id, "status": "active"}, bson.M{"$set": bson.M{"passwordHash": hash, "refreshTokens": bson.A{}, "updatedAt": time.Now().UTC()}})
+	_, err := r.store.Collection("users").UpdateOne(ctx, bson.M{"_id": id, "status": "active"}, bson.M{"$set": bson.M{"passwordHash": hash, "refreshTokens": bson.A{}, "updatedAt": time.Now().UTC()}, "$inc": bson.M{"sessionVersion": 1}})
 	return err
 }
 
