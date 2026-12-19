@@ -48,8 +48,46 @@ type orderPayment struct {
 	ResultCode        string     `bson:"resultCode" json:"resultCode,omitempty"`
 	Receipt           string     `bson:"receipt" json:"receipt,omitempty"`
 	PaidAt            *time.Time `bson:"paidAt" json:"paidAt,omitempty"`
-	FailureReason     string     `bson:"failureReason" json:"failureReason,omitempty"`
+	PromptedAt        *time.Time `bson:"promptedAt,omitempty" json:"promptedAt,omitempty"`
+	LastQueriedAt     *time.Time `bson:"lastQueriedAt,omitempty" json:"-"`
+	// FailureReason is written for the buyer. It also explains a review.
+	FailureReason string `bson:"failureReason" json:"failureReason,omitempty"`
+	// ReviewKind says why a payment needs review: unconfirmed and push_unknown
+	// can still settle automatically; mismatch and late wait for staff.
+	ReviewKind string         `bson:"reviewKind,omitempty" json:"reviewKind,omitempty"`
+	Events     []paymentEvent `bson:"events,omitempty" json:"-"`
 }
+
+// A paymentEvent is appended only by the conditional update that makes the
+// change it describes, so a repeated callback or query cannot record it twice.
+type paymentEvent struct {
+	Type    string    `bson:"type"`
+	At      time.Time `bson:"at"`
+	Message string    `bson:"message"`
+	Code    string    `bson:"code,omitempty"`
+	Source  string    `bson:"source"`
+	Detail  string    `bson:"detail,omitempty"`
+}
+
+const (
+	reviewUnconfirmed = "unconfirmed"
+	reviewPushUnknown = "push_unknown"
+	reviewMismatch    = "mismatch"
+	reviewLate        = "late"
+)
+
+func (p orderPayment) publicEvents(staff bool) []gin.H {
+	out := []gin.H{}
+	for _, e := range p.Events {
+		event := gin.H{"type": e.Type, "at": e.At, "message": e.Message}
+		if staff {
+			event["code"], event["source"], event["detail"] = e.Code, e.Source, e.Detail
+		}
+		out = append(out, event)
+	}
+	return out
+}
+
 type orderEvent struct {
 	Status string        `bson:"status" json:"status"`
 	At     time.Time     `bson:"at" json:"at"`
@@ -57,22 +95,25 @@ type orderEvent struct {
 	By     bson.ObjectID `bson:"by,omitempty" json:"-"`
 }
 type Order struct {
-	ID                 bson.ObjectID `bson:"_id"`
-	Reference          string        `bson:"reference"`
-	CheckoutKey        string        `bson:"checkoutKey,omitempty"`
-	User               bson.ObjectID `bson:"user"`
-	Email              string        `bson:"email"`
-	Items              []orderItem   `bson:"items"`
-	Totals             orderTotals   `bson:"totals"`
-	Delivery           orderDelivery `bson:"delivery"`
-	Payment            orderPayment  `bson:"payment"`
-	Status             string        `bson:"status"`
-	Timeline           []orderEvent  `bson:"timeline"`
-	StockCommitted     bool          `bson:"stockCommitted"`
-	CancelledAt        *time.Time    `bson:"cancelledAt"`
-	CancellationReason string        `bson:"cancellationReason"`
-	CreatedAt          time.Time     `bson:"createdAt"`
-	UpdatedAt          time.Time     `bson:"updatedAt"`
+	ID          bson.ObjectID `bson:"_id"`
+	Reference   string        `bson:"reference"`
+	CheckoutKey string        `bson:"checkoutKey,omitempty"`
+	User        bson.ObjectID `bson:"user"`
+	Email       string        `bson:"email"`
+	Items       []orderItem   `bson:"items"`
+	Totals      orderTotals   `bson:"totals"`
+	Delivery    orderDelivery `bson:"delivery"`
+	Payment     orderPayment  `bson:"payment"`
+	Status      string        `bson:"status"`
+	Timeline    []orderEvent  `bson:"timeline"`
+	// StockCommitted: the order holds reserved stock that was not released.
+	StockCommitted bool `bson:"stockCommitted"`
+	// StockFulfilled: shipping took the reserved units out of stock on hand.
+	StockFulfilled     bool       `bson:"stockFulfilled"`
+	CancelledAt        *time.Time `bson:"cancelledAt"`
+	CancellationReason string     `bson:"cancellationReason"`
+	CreatedAt          time.Time  `bson:"createdAt"`
+	UpdatedAt          time.Time  `bson:"updatedAt"`
 }
 type placeOrderInput struct {
 	DeliveryOptionID string `json:"deliveryOptionId"`
@@ -86,7 +127,19 @@ func (o Order) public() gin.H {
 	for _, i := range o.Items {
 		items = append(items, gin.H{"id": i.ID.Hex(), "productId": i.Product.Hex(), "variantId": i.Variant.Hex(), "sku": i.SKU, "name": i.Name, "brand": i.Brand, "slug": i.Slug, "imageUrl": i.ImageURL, "attributes": httpx.NonNil(i.Attributes), "unitPrice": i.UnitPrice, "quantity": i.Quantity, "lineTotal": i.LineTotal})
 	}
-	return gin.H{"id": o.ID.Hex(), "reference": o.Reference, "status": o.Status, "items": items, "totals": o.Totals, "delivery": o.Delivery, "payment": gin.H{"method": o.Payment.Method, "status": o.Payment.Status, "phone": o.Payment.Phone, "receipt": o.Payment.Receipt, "paidAt": o.Payment.PaidAt, "failureReason": o.Payment.FailureReason, "confirmedVia": o.Payment.ConfirmedVia, "isStubbed": false}, "timeline": httpx.NonNil(o.Timeline), "cancelledAt": o.CancelledAt, "cancellationReason": o.CancellationReason, "createdAt": o.CreatedAt, "updatedAt": o.UpdatedAt}
+	payment := gin.H{"method": o.Payment.Method, "status": o.Payment.Status, "phone": o.Payment.Phone, "receipt": o.Payment.Receipt, "paidAt": o.Payment.PaidAt, "promptedAt": o.Payment.PromptedAt, "failureReason": o.Payment.FailureReason, "reviewKind": o.Payment.ReviewKind, "confirmedVia": o.Payment.ConfirmedVia, "events": o.Payment.publicEvents(false), "isStubbed": false}
+	return gin.H{"id": o.ID.Hex(), "reference": o.Reference, "status": o.Status, "items": items, "totals": o.Totals, "delivery": o.Delivery, "payment": payment, "timeline": httpx.NonNil(o.Timeline), "cancelledAt": o.CancelledAt, "cancellationReason": o.CancellationReason, "createdAt": o.CreatedAt, "updatedAt": o.UpdatedAt}
+}
+
+// admin adds what staff need to check a payment against the merchant record.
+func (o Order) admin() gin.H {
+	out := o.public()
+	payment := out["payment"].(gin.H)
+	payment["events"] = o.Payment.publicEvents(true)
+	payment["providerRef"] = o.Payment.ProviderRef
+	payment["resultCode"] = o.Payment.ResultCode
+	payment["lastQueriedAt"] = o.Payment.LastQueriedAt
+	return out
 }
 func (o Order) card() gin.H {
 	count := 0

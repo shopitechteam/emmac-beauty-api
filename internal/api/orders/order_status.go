@@ -55,10 +55,18 @@ func (a *Handler) changeStatus(c *gin.Context, o Order, to, note, tracking strin
 		return
 	}
 	if to == "cancelled" && o.StockCommitted {
+		o.CancellationReason = note
 		if err := a.finishRestock(c.Request.Context(), o); err != nil {
 			internal(c, err)
 			return
 		}
+	}
+	if to == "shipped" && o.StockCommitted && !o.StockFulfilled {
+		if err := a.finishFulfilment(c.Request.Context(), o); err != nil {
+			internal(c, err)
+			return
+		}
+		o.StockFulfilled = true
 	}
 	o.Status = to
 	o.Timeline = events

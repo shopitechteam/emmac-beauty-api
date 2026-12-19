@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -71,71 +70,137 @@ func (a *Handler) applyStoredSTKCallback(ctx context.Context, checkoutID string)
 	if row.Result.ResultCode == "0" {
 		state = "paid"
 	}
-	return a.applyPaymentOutcome(ctx, checkoutID, state, row.Result.ResultCode, row.Result.ResultDescription, row.Result.Receipt, row.Result.Amount, row.Result.Phone, "callback")
+	return a.applyPaymentOutcome(ctx, providerResult{CheckoutID: checkoutID, State: state, Code: row.Result.ResultCode, Description: row.Result.ResultDescription, Receipt: row.Result.Receipt, Amount: row.Result.Amount, Phone: row.Result.Phone, Via: "callback"})
+}
+
+// providerResult is one answer from M-Pesa about a prompt, from its callback
+// or from an STK query.
+type providerResult struct {
+	CheckoutID  string
+	State       string // paid, failed or pending
+	Code        string
+	Description string
+	Receipt     string
+	Amount      float64
+	Phone       string
+	Via         string // callback or query
 }
 
 // All provider results pass through one conditional transition. Repeated
-// callbacks and an STK query racing with a callback cannot settle twice.
-func (a *Handler) applyPaymentOutcome(ctx context.Context, checkoutID, state, code, description, receipt string, amount float64, phone, via string) error {
-	var o Order
-	err := a.collection("orders").FindOne(ctx, bson.M{"payment.providerRef": checkoutID, "payment.method": "mpesa"}).Decode(&o)
-	if errors.Is(err, mongo.ErrNoDocuments) {
-		return nil // A callback may arrive before the STK push response is stored.
+// callbacks, and a query racing a callback or a staff change, cannot settle a
+// payment twice: when another writer changes the order first, the result is
+// decided again against the order's new state.
+func (a *Handler) applyPaymentOutcome(ctx context.Context, r providerResult) error {
+	if r.State != "paid" && r.State != "failed" {
+		return nil
 	}
-	if err != nil || state == "pending" {
-		return err
-	}
-	now := time.Now().UTC()
-	if state == "paid" {
-		review := o.Status == "cancelled"
-		reason := ""
-		if review {
-			reason = "Payment arrived after order cancellation"
+	for attempt := 0; attempt < 3; attempt++ {
+		var o Order
+		err := a.collection("orders").FindOne(ctx, bson.M{"payment.providerRef": r.CheckoutID, "payment.method": "mpesa"}).Decode(&o)
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return nil // A callback may arrive before the STK push response is stored.
 		}
-		if via == "callback" && (receipt == "" || amount != float64(o.Totals.Total) || strings.TrimPrefix(phone, "+") != strings.TrimPrefix(o.Payment.Phone, "+")) {
-			review = true
-			reason = "M-Pesa callback details do not match the order"
+		if err != nil {
+			return err
 		}
-		if o.Payment.Status == "paid" && !review {
-			if receipt != "" && o.Payment.Receipt == "" {
-				_, err := a.collection("orders").UpdateOne(ctx, bson.M{"_id": o.ID, "payment.status": "paid", "payment.receipt": ""}, bson.M{"$set": bson.M{"payment.receipt": receipt}})
-				return err
+		filter, update := paymentTransition(o, r, time.Now().UTC())
+		if update == nil {
+			return nil
+		}
+		res, err := a.collection("orders").UpdateOne(ctx, filter, update)
+		if err != nil {
+			return err
+		}
+		if res.MatchedCount > 0 {
+			if r.State == "failed" && o.Status != "cancelled" && o.StockCommitted {
+				return a.finishRestock(ctx, o)
 			}
 			return nil
 		}
-		patch := bson.M{"payment.resultCode": code, "payment.confirmedVia": via, "updatedAt": now}
-		if receipt != "" {
-			patch["payment.receipt"] = receipt
+	}
+	return errors.New("payment state kept changing; the next reconciliation will retry")
+}
+
+// autoSettles reports whether M-Pesa's own answer may still settle a payment
+// under review. Mismatched or late payments wait for staff.
+func autoSettles(p orderPayment) bool {
+	return p.Status == "pending" || p.Status == "needs_review" && (p.ReviewKind == reviewUnconfirmed || p.ReviewKind == reviewPushUnknown)
+}
+
+// paymentTransition returns the conditional update that applies r to o, or a
+// nil update when r changes nothing.
+func paymentTransition(o Order, r providerResult, now time.Time) (bson.M, bson.M) {
+	p := o.Payment
+	filter := bson.M{"_id": o.ID, "payment.providerRef": r.CheckoutID, "payment.status": p.Status, "status": o.Status, "payment.reviewKind": optional(p.ReviewKind)}
+	detail := strings.TrimSpace(r.Description)
+	if r.State == "failed" {
+		if !autoSettles(p) {
+			return nil, nil
 		}
-		if review {
-			patch["payment.status"] = "needs_review"
-			patch["payment.failureReason"] = reason
-		} else {
-			patch["payment.status"] = "paid"
-			patch["payment.paidAt"] = now
-			patch["payment.failureReason"] = ""
-			if o.Status == "pending" {
-				patch["status"] = "processing"
-				patch["timeline"] = append(o.Timeline, orderEvent{Status: "processing", At: now, Note: "M-Pesa payment confirmed"})
-			}
+		reason := service.MpesaResultMessage(r.Code)
+		set := bson.M{"payment.status": "failed", "payment.resultCode": r.Code, "payment.failureReason": reason, "payment.reviewKind": "", "updatedAt": now}
+		if o.Status != "cancelled" {
+			note := "Payment not completed: " + reason
+			set["status"] = "cancelled"
+			set["cancelledAt"] = now
+			set["cancellationReason"] = note
+			set["timeline"] = append(o.Timeline, orderEvent{Status: "cancelled", At: now, Note: note})
 		}
-		filter := bson.M{"_id": o.ID, "payment.providerRef": checkoutID, "payment.status": o.Payment.Status}
-		_, err = a.collection("orders").UpdateOne(ctx, filter, bson.M{"$set": patch})
-		return err
+		event := paymentEvent{Type: "failed", At: now, Message: reason, Code: r.Code, Source: r.Via, Detail: detail}
+		return filter, bson.M{"$set": set, "$push": bson.M{"payment.events": event}}
 	}
-	if o.Payment.Status == "paid" || o.Payment.Status == "needs_review" || o.Status == "cancelled" {
-		return nil
+
+	kind, reason := "", ""
+	switch {
+	case o.Status == "cancelled":
+		kind, reason = reviewLate, "We received your M-Pesa payment after this order was cancelled. Our team will contact you about a refund."
+	case r.Via == "callback" && (r.Receipt == "" || r.Amount != float64(o.Totals.Total) || strings.TrimPrefix(r.Phone, "+") != strings.TrimPrefix(p.Phone, "+")):
+		kind, reason = reviewMismatch, "The payment details from M-Pesa did not match this order. Our team is checking it."
 	}
-	patch := bson.M{"payment.status": "failed", "payment.resultCode": code, "payment.failureReason": description, "status": "cancelled", "cancelledAt": now, "cancellationReason": "M-Pesa payment failed", "updatedAt": now, "timeline": append(o.Timeline, orderEvent{Status: "cancelled", At: now, Note: "M-Pesa payment failed"})}
-	filter := bson.M{"_id": o.ID, "payment.providerRef": checkoutID, "payment.status": o.Payment.Status, "status": o.Status}
-	res, err := a.collection("orders").UpdateOne(ctx, filter, bson.M{"$set": patch})
-	if err != nil {
-		return err
+	if kind != "" {
+		if p.Status == "needs_review" && !autoSettles(p) {
+			return nil, nil // Already waiting for staff.
+		}
+		set := bson.M{"payment.status": "needs_review", "payment.reviewKind": kind, "payment.failureReason": reason, "payment.resultCode": r.Code, "updatedAt": now}
+		if r.Receipt != "" {
+			set["payment.receipt"] = r.Receipt
+		}
+		event := paymentEvent{Type: "needs_review", At: now, Message: reason, Code: r.Code, Source: r.Via, Detail: detail}
+		return filter, bson.M{"$set": set, "$push": bson.M{"payment.events": event}}
 	}
-	if res.ModifiedCount > 0 && o.StockCommitted {
-		return a.finishRestock(ctx, o)
+
+	if p.Status == "paid" {
+		// A query can confirm a payment before its callback brings the receipt.
+		if r.Receipt == "" || p.Receipt != "" {
+			return nil, nil
+		}
+		filter["payment.receipt"] = ""
+		event := paymentEvent{Type: "receipt", At: now, Message: "M-Pesa receipt " + r.Receipt + " recorded.", Code: r.Code, Source: r.Via, Detail: detail}
+		return filter, bson.M{"$set": bson.M{"payment.receipt": r.Receipt, "updatedAt": now}, "$push": bson.M{"payment.events": event}}
 	}
-	return nil
+	if !autoSettles(p) {
+		return nil, nil
+	}
+	message := "M-Pesa confirmed your payment of " + service.KES(o.Totals.Total) + "."
+	set := bson.M{"payment.status": "paid", "payment.paidAt": now, "payment.resultCode": r.Code, "payment.confirmedVia": r.Via, "payment.failureReason": "", "payment.reviewKind": "", "updatedAt": now}
+	if r.Receipt != "" {
+		set["payment.receipt"] = r.Receipt
+		message = "Payment of " + service.KES(o.Totals.Total) + " received. M-Pesa receipt " + r.Receipt + "."
+	}
+	if o.Status == "pending" {
+		set["status"] = "processing"
+		set["timeline"] = append(o.Timeline, orderEvent{Status: "processing", At: now, Note: "M-Pesa payment confirmed"})
+	}
+	event := paymentEvent{Type: "paid", At: now, Message: message, Code: r.Code, Source: r.Via, Detail: detail}
+	return filter, bson.M{"$set": set, "$push": bson.M{"payment.events": event}}
+}
+
+// optional matches a string field that may be empty, null or not yet written.
+func optional(value string) any {
+	if value == "" {
+		return bson.M{"$in": bson.A{nil, ""}}
+	}
+	return value
 }
 
 func (a *Handler) verifyOwnPayment(c *gin.Context) {
@@ -153,17 +218,17 @@ func (a *Handler) verifyOwnPayment(c *gin.Context) {
 		bad(c, "This order does not use M-Pesa")
 		return
 	}
-	if o.Payment.ProviderRef == "" || o.Payment.Status != "pending" {
+	if o.Payment.ProviderRef == "" || !autoSettles(o.Payment) {
 		success(c, http.StatusOK, o.public())
 		return
 	}
 	result, err := a.daraja.Query(c.Request.Context(), o.Payment.ProviderRef)
+	_, _ = a.collection("orders").UpdateByID(c.Request.Context(), o.ID, bson.M{"$set": bson.M{"payment.lastQueriedAt": time.Now().UTC()}})
 	if err != nil {
-		failure(c, 503, "PAYMENT_UNAVAILABLE", "M-Pesa could not be reached; payment remains pending")
+		failure(c, 503, "PAYMENT_UNAVAILABLE", "M-Pesa could not be reached. Your payment status has not changed; we will keep checking.")
 		return
 	}
-	_, _ = a.collection("orders").UpdateByID(c.Request.Context(), o.ID, bson.M{"$set": bson.M{"payment.lastQueriedAt": time.Now().UTC()}})
-	if err := a.applyPaymentOutcome(c.Request.Context(), o.Payment.ProviderRef, result.State, result.Code, result.Description, "", 0, "", "query"); err != nil {
+	if err := a.applyPaymentOutcome(c.Request.Context(), providerResult{CheckoutID: o.Payment.ProviderRef, State: result.State, Code: result.Code, Description: result.Description, Via: "query"}); err != nil {
 		internal(c, err)
 		return
 	}
@@ -172,36 +237,6 @@ func (a *Handler) verifyOwnPayment(c *gin.Context) {
 		return
 	}
 	success(c, http.StatusOK, o.public())
-}
-
-// ReconcilePayments is run by a separate scheduler to settle prompts when
-// Safaricom's callback was delayed or the API was temporarily unavailable.
-func (a *Handler) ReconcilePayments(ctx context.Context) (int, error) {
-	checkBefore := time.Now().Add(-2 * time.Minute)
-	filter := bson.M{"payment.method": "mpesa", "payment.status": "pending", "payment.providerRef": bson.M{"$type": "string", "$ne": ""}, "createdAt": bson.M{"$lt": time.Now().Add(-time.Minute)}, "$or": bson.A{bson.M{"payment.lastQueriedAt": bson.M{"$exists": false}}, bson.M{"payment.lastQueriedAt": bson.M{"$lt": checkBefore}}}}
-	cur, err := a.collection("orders").Find(ctx, filter, options.Find().SetLimit(100).SetSort(bson.D{{Key: "createdAt", Value: 1}}))
-	if err != nil {
-		return 0, err
-	}
-	defer cur.Close(ctx)
-	checked := 0
-	for cur.Next(ctx) {
-		var o Order
-		if err := cur.Decode(&o); err != nil {
-			return checked, err
-		}
-		result, err := a.daraja.Query(ctx, o.Payment.ProviderRef)
-		_, _ = a.collection("orders").UpdateByID(ctx, o.ID, bson.M{"$set": bson.M{"payment.lastQueriedAt": time.Now().UTC()}})
-		if err != nil {
-			slog.Warn("payment query unavailable", "order", o.Reference, "error", err)
-			continue
-		}
-		if err := a.applyPaymentOutcome(ctx, o.Payment.ProviderRef, result.State, result.Code, result.Description, "", 0, "", "query"); err != nil {
-			return checked, err
-		}
-		checked++
-	}
-	return checked, cur.Err()
 }
 
 func (a *Handler) resolvePaymentReview(c *gin.Context) {
@@ -233,36 +268,46 @@ func (a *Handler) resolvePaymentReview(c *gin.Context) {
 		return
 	}
 	now := time.Now().UTC()
-	patch := bson.M{"payment.confirmedVia": "manual", "payment.failureReason": strings.TrimSpace(in.Note), "updatedAt": now}
+	note := strings.TrimSpace(in.Note)
+	staff := currentUser(c).ID
+	set := bson.M{"payment.confirmedVia": "manual", "payment.reviewKind": "", "updatedAt": now}
+	event := paymentEvent{At: now, Source: "staff:" + staff.Hex(), Detail: note}
 	if in.Decision == "paid" {
 		if o.Status == "cancelled" {
 			failure(c, 409, "CONFLICT", "Cancelled order needs a refund review")
 			return
 		}
-		patch["payment.status"] = "paid"
-		patch["payment.receipt"] = strings.TrimSpace(in.Receipt)
-		patch["payment.paidAt"] = now
+		receipt := strings.TrimSpace(in.Receipt)
+		set["payment.status"] = "paid"
+		set["payment.receipt"] = receipt
+		set["payment.paidAt"] = now
+		set["payment.failureReason"] = ""
 		if o.Status == "pending" {
-			patch["status"] = "processing"
-			patch["timeline"] = append(o.Timeline, orderEvent{Status: "processing", At: now, Note: "Payment manually verified: " + in.Note, By: currentUser(c).ID})
+			set["status"] = "processing"
+			set["timeline"] = append(o.Timeline, orderEvent{Status: "processing", At: now, Note: "Payment manually verified: " + note, By: staff})
 		}
+		event.Type, event.Message = "paid", "Our team confirmed your payment. M-Pesa receipt "+receipt+"."
 	} else {
 		if o.Payment.PaidAt != nil || o.Status != "pending" {
 			failure(c, 409, "CONFLICT", "A recorded payment cannot be failed without a refund workflow")
 			return
 		}
-		patch["payment.status"] = "failed"
-		patch["status"] = "cancelled"
-		patch["cancelledAt"] = now
-		patch["cancellationReason"] = in.Note
-		patch["timeline"] = append(o.Timeline, orderEvent{Status: "cancelled", At: now, Note: "Payment manually verified as failed: " + in.Note, By: currentUser(c).ID})
+		reason := "Our team confirmed that this payment was not received."
+		set["payment.status"] = "failed"
+		set["payment.failureReason"] = reason
+		set["status"] = "cancelled"
+		set["cancelledAt"] = now
+		set["cancellationReason"] = "Payment not completed: " + reason
+		set["timeline"] = append(o.Timeline, orderEvent{Status: "cancelled", At: now, Note: "Payment manually verified as failed: " + note, By: staff})
+		event.Type, event.Message = "failed", reason
 	}
-	res, err := a.collection("orders").UpdateOne(c.Request.Context(), bson.M{"_id": id, "payment.status": "needs_review", "status": o.Status}, bson.M{"$set": patch})
+	filter := bson.M{"_id": id, "payment.status": "needs_review", "status": o.Status, "payment.reviewKind": optional(o.Payment.ReviewKind)}
+	res, err := a.collection("orders").UpdateOne(c.Request.Context(), filter, bson.M{"$set": set, "$push": bson.M{"payment.events": event}})
 	if err != nil {
 		internal(c, err)
 		return
 	}
-	if res.ModifiedCount == 0 {
+	if res.MatchedCount == 0 {
 		failure(c, 409, "CONFLICT", "Order changed; reload and retry")
 		return
 	}
@@ -276,5 +321,5 @@ func (a *Handler) resolvePaymentReview(c *gin.Context) {
 		internal(c, err)
 		return
 	}
-	success(c, http.StatusOK, o.public())
+	success(c, http.StatusOK, o.admin())
 }

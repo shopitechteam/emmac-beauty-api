@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/catalog"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/config"
 	"net/http"
@@ -78,6 +79,10 @@ func TestCommerceFlow(t *testing.T) {
 	status, res = request("POST", "/api/v1/orders", token, `{"deliveryOptionId":"nairobi-same-day","address":{"firstName":"A","lastName":"B","phone":"0712345678","addressLine":"Road","town":"Kisumu","county":"Kisumu"},"paymentMethod":"cod"}`)
 	if status != 422 {
 		t.Fatalf("Nairobi delivery must reject Kisumu address: %d %v", status, res)
+	}
+	status, res = request("POST", "/api/v1/orders", token, `{"deliveryOptionId":"nairobi-same-day","address":{"firstName":"A","lastName":"B","phone":"0712345678","addressLine":"Road","town":"Nairobi","county":"Nairobi"},"paymentMethod":"cod"}`)
+	if status != 422 || !strings.Contains(fmt.Sprint(res), "only for orders you pick up") {
+		t.Fatalf("pay at the shop must be refused for delivered orders: %d %v", status, res)
 	}
 	status, res = request("POST", "/api/v1/orders", token, `{"deliveryOptionId":"pickup","address":{"firstName":"A","lastName":"B","phone":"0712345678","addressLine":"Road","town":"Nairobi","county":"Nairobi"},"paymentMethod":"cod"}`)
 	if status != http.StatusCreated {

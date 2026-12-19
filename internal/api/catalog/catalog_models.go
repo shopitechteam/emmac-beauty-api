@@ -16,7 +16,8 @@ type Variant struct {
 	Attributes        []bson.M      `bson:"attributes"`
 	Price             int           `bson:"price"`
 	CompareAtPrice    int           `bson:"compareAtPrice"`
-	Stock             int           `bson:"stock"`
+	Stock             int           `bson:"stock"`    // available to sell
+	Reserved          int           `bson:"reserved"` // in orders placed but not yet shipped
 	LowStockThreshold int           `bson:"lowStockThreshold"`
 	IsOnRequest       bool          `bson:"isOnRequest"`
 	ImageKeys         []string      `bson:"imageKeys"`
@@ -90,6 +91,17 @@ func (a *Handler) publicVariant(p Product, v Variant) gin.H {
 		video = gin.H{"url": a.mediaURL(v.VideoKey), "posterUrl": a.mediaURL(v.VideoPosterKey)}
 	}
 	return gin.H{"id": v.ID.Hex(), "sku": v.SKU, "attributes": httpx.NonNil(v.Attributes), "price": v.Price, "compareAtPrice": v.CompareAtPrice, "discount": discount, "discountPercent": percent, "stock": v.Stock, "stockState": stockState(v), "isOnRequest": v.IsOnRequest, "imageUrls": urls, "images": images, "video": video, "weightGrams": v.WeightGrams, "isActive": v.IsActive}
+}
+
+// adminProduct adds each variant's reserved and on-hand counts. Shoppers only
+// see stock, which is what they can buy.
+func (a *Handler) adminProduct(p Product) gin.H {
+	out := a.publicProduct(p)
+	for i, v := range out["variants"].([]gin.H) {
+		v["reserved"] = p.Variants[i].Reserved
+		v["onHand"] = p.Variants[i].Stock + p.Variants[i].Reserved
+	}
+	return out
 }
 func (a *Handler) publicProduct(p Product) gin.H {
 	variants := []gin.H{}

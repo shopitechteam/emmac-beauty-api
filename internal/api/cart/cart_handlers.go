@@ -2,6 +2,7 @@ package cart
 
 import (
 	"errors"
+	"fmt"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/catalog"
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -49,20 +50,30 @@ func (a *Handler) addCartItem(c *gin.Context) {
 		internal(c, err)
 		return
 	}
-	found := false
-	for _, v := range p.Variants {
-		if v.ID == vid && v.IsActive {
-			found = true
+	var variant *catalog.Variant
+	for i := range p.Variants {
+		if p.Variants[i].ID == vid && p.Variants[i].IsActive {
+			variant = &p.Variants[i]
 			break
 		}
 	}
-	if !found {
+	if variant == nil {
 		notFound(c, "Variant")
 		return
 	}
 	doc, err := a.FindCart(c, true)
 	if err != nil {
 		internal(c, err)
+		return
+	}
+	inBag := 0
+	for _, item := range doc.Items {
+		if item.Product == pid && item.Variant == vid {
+			inBag = item.Quantity
+		}
+	}
+	if reason := stockLimit(*variant, min(99, inBag+in.Quantity), inBag); reason != "" {
+		failure(c, http.StatusConflict, "INSUFFICIENT_STOCK", reason)
 		return
 	}
 	matched := false
@@ -109,18 +120,35 @@ func (a *Handler) updateCartItem(c *gin.Context) {
 		notFound(c, "Cart item")
 		return
 	}
-	found := false
+	index := -1
 	for i := range doc.Items {
 		if doc.Items[i].ID == id {
-			doc.Items[i].Quantity = in.Quantity
-			found = true
+			index = i
 			break
 		}
 	}
-	if !found {
+	if index < 0 {
 		notFound(c, "Cart item")
 		return
 	}
+	// Lowering a quantity is always allowed, even above what is left in stock.
+	if item := doc.Items[index]; in.Quantity > item.Quantity {
+		var p catalog.Product
+		err := a.collection("products").FindOne(c.Request.Context(), bson.M{"_id": item.Product}).Decode(&p)
+		if err != nil && !errors.Is(err, mongo.ErrNoDocuments) {
+			internal(c, err)
+			return
+		}
+		for _, v := range p.Variants {
+			if v.ID == item.Variant {
+				if reason := stockLimit(v, in.Quantity, item.Quantity); reason != "" {
+					failure(c, http.StatusConflict, "INSUFFICIENT_STOCK", reason)
+					return
+				}
+			}
+		}
+	}
+	doc.Items[index].Quantity = in.Quantity
 	if err = a.SaveCart(c, doc); err != nil {
 		internal(c, err)
 		return
@@ -234,4 +262,20 @@ func (a *Handler) mergeCart(c *gin.Context) {
 		return
 	}
 	success(c, 200, out)
+}
+
+// stockLimit says why qty of v cannot be in the bag, or "" if it can. The bag
+// holds no stock: this only keeps shoppers from asking for more than is left.
+func stockLimit(v catalog.Variant, qty, inBag int) string {
+	if v.IsOnRequest || qty <= v.Stock {
+		return ""
+	}
+	if v.Stock <= 0 {
+		return "This item is sold out."
+	}
+	reason := fmt.Sprintf("Only %d left in stock.", v.Stock)
+	if inBag > 0 {
+		reason += fmt.Sprintf(" You already have %d in your bag.", inBag)
+	}
+	return reason
 }

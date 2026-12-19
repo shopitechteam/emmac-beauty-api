@@ -1,7 +1,11 @@
 package catalog
 
 import (
+	"context"
 	"errors"
+
+	"github.com/emmac-bebox/emmac-bebox-api/internal/api/auth"
+	"github.com/emmac-bebox/emmac-bebox-api/internal/repository"
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -173,7 +177,7 @@ func (a *Handler) listProducts(admin bool) gin.HandlerFunc {
 				return
 			}
 			if admin && c.Query("view") == "full" {
-				items = append(items, a.publicProduct(p))
+				items = append(items, a.adminProduct(p))
 			} else {
 				items = append(items, a.productCard(p))
 			}
@@ -213,7 +217,7 @@ func (a *Handler) getProductByID(c *gin.Context) {
 		internal(c, err)
 		return
 	}
-	success(c, 200, a.publicProduct(p))
+	success(c, 200, a.adminProduct(p))
 }
 
 func (a *Handler) createProduct(c *gin.Context) {
@@ -242,8 +246,25 @@ func (a *Handler) createProduct(c *gin.Context) {
 	if in["status"] == "active" {
 		in["publishedAt"] = time.Now().UTC()
 	}
+	newVariantsStartEmpty(in)
 	deriveProduct(in)
-	res, err := a.collection("products").InsertOne(c.Request.Context(), in)
+	productID := in["_id"].(bson.ObjectID)
+	by := auth.CurrentUser(c).ID
+	err := a.inventory.Transaction(c.Request.Context(), func(ctx context.Context) error {
+		if _, err := a.collection("products").InsertOne(ctx, in); err != nil {
+			return err
+		}
+		moves := []*repository.Movement{}
+		raw, _ := in["variants"].([]any)
+		for _, item := range raw {
+			if v, ok := item.(map[string]any); ok {
+				if m := openingMovement(productID, v, by); m != nil {
+					moves = append(moves, m)
+				}
+			}
+		}
+		return a.record(ctx, moves)
+	})
 	if mongo.IsDuplicateKeyError(err) {
 		failure(c, 409, "CONFLICT", "Product already exists")
 		return
@@ -253,11 +274,11 @@ func (a *Handler) createProduct(c *gin.Context) {
 		return
 	}
 	var p Product
-	if err = a.collection("products").FindOne(c.Request.Context(), bson.M{"_id": res.InsertedID}).Decode(&p); err != nil {
+	if err = a.collection("products").FindOne(c.Request.Context(), bson.M{"_id": productID}).Decode(&p); err != nil {
 		internal(c, err)
 		return
 	}
-	success(c, 201, a.publicProduct(p))
+	success(c, 201, a.adminProduct(p))
 }
 func (a *Handler) updateProduct(c *gin.Context) {
 	id, ok := idParam(c)
@@ -274,6 +295,7 @@ func (a *Handler) updateProduct(c *gin.Context) {
 	delete(patch, "ratingAverage")
 	delete(patch, "reviewCount")
 	delete(patch, "stats")
+	delete(patch, "restockedOrderLines")
 	var existing Product
 	if err := a.collection("products").FindOne(c.Request.Context(), bson.M{"_id": id}).Decode(&existing); errors.Is(err, mongo.ErrNoDocuments) {
 		notFound(c, "Product")
@@ -304,23 +326,47 @@ func (a *Handler) updateProduct(c *gin.Context) {
 			patch["slug"] = slug(name)
 		}
 	}
-	if _, ok := patch["variants"]; ok {
-		deriveProduct(patch)
-	}
 	if patch["status"] == "active" && existing.PublishedAt == nil {
 		patch["publishedAt"] = time.Now().UTC()
 	}
 	patch["updatedAt"] = time.Now().UTC()
-	res, err := a.collection("products").UpdateByID(c.Request.Context(), id, bson.M{"$set": patch})
-	if err != nil {
-		internal(c, err)
-		return
-	}
-	if res.MatchedCount == 0 {
+	raw, hasVariants := patch["variants"].([]any)
+	by := auth.CurrentUser(c).ID
+	err := a.inventory.Transaction(c.Request.Context(), func(ctx context.Context) error {
+		var moves []*repository.Movement
+		if hasVariants {
+			var current Product
+			if err := a.collection("products").FindOne(ctx, bson.M{"_id": id}).Decode(&current); err != nil {
+				return err
+			}
+			var err error
+			if moves, err = mergeStock(current, raw, by); err != nil {
+				return err
+			}
+			deriveProduct(patch)
+		}
+		res, err := a.collection("products").UpdateByID(ctx, id, bson.M{"$set": patch})
+		if err != nil {
+			return err
+		}
+		if res.MatchedCount == 0 {
+			return mongo.ErrNoDocuments
+		}
+		return a.record(ctx, moves)
+	})
+	var inUse variantInUse
+	switch {
+	case errors.Is(err, mongo.ErrNoDocuments):
 		notFound(c, "Product")
-		return
+	case errors.As(err, &inUse):
+		failure(c, 409, "CONFLICT", inUse.Error())
+	case mongo.IsDuplicateKeyError(err):
+		failure(c, 409, "CONFLICT", "Another product already uses this slug or SKU")
+	case err != nil:
+		internal(c, err)
+	default:
+		a.getProductByID(c)
 	}
-	a.getProductByID(c)
 }
 func (a *Handler) deleteProduct(c *gin.Context) {
 	id, ok := idParam(c)
@@ -337,41 +383,4 @@ func (a *Handler) deleteProduct(c *gin.Context) {
 		return
 	}
 	c.Status(204)
-}
-func (a *Handler) adjustStock(c *gin.Context) {
-	id, ok := idParam(c)
-	if !ok {
-		return
-	}
-	var in struct {
-		VariantID string `json:"variantId"`
-		Delta     int    `json:"delta"`
-	}
-	if c.ShouldBindJSON(&in) != nil || in.VariantID == "" || in.Delta == 0 {
-		bad(c, "variantId and nonzero delta are required")
-		return
-	}
-	vid, err := bson.ObjectIDFromHex(in.VariantID)
-	if err != nil {
-		bad(c, "Invalid variantId")
-		return
-	}
-	filter := bson.M{"_id": id, "variants": bson.M{"$elemMatch": bson.M{"_id": vid, "stock": bson.M{"$gte": -in.Delta}}}}
-	if in.Delta > 0 {
-		filter = bson.M{"_id": id, "variants._id": vid}
-	}
-	res, err := a.collection("products").UpdateOne(c.Request.Context(), filter, bson.M{"$inc": bson.M{"variants.$.stock": in.Delta}, "$set": bson.M{"updatedAt": time.Now().UTC()}})
-	if err != nil {
-		internal(c, err)
-		return
-	}
-	if res.MatchedCount == 0 {
-		failure(c, 409, "CONFLICT", "Variant not found or insufficient stock")
-		return
-	}
-	if err := a.refreshAvailability(c.Request.Context(), id); err != nil {
-		internal(c, err)
-		return
-	}
-	a.getProductByID(c)
 }

@@ -150,6 +150,19 @@ func (a *Handler) listAddresses(c *gin.Context) {
 	httpx.Success(c, http.StatusOK, addresses)
 }
 
+func (a *Handler) saveAddresses(c *gin.Context, u user, addresses []domain.SavedAddress) bool {
+	saved, err := a.store.Users().ReplaceAddresses(c.Request.Context(), u.ID, u.UpdatedAt, addresses)
+	if err != nil {
+		httpx.Internal(c, err)
+		return false
+	}
+	if !saved {
+		httpx.Failure(c, http.StatusConflict, "CONFLICT", "Addresses changed in another session. Reload and try again")
+		return false
+	}
+	return true
+}
+
 func (a *Handler) createAddress(c *gin.Context) {
 	var in addressInput
 	if c.ShouldBindJSON(&in) != nil {
@@ -174,8 +187,7 @@ func (a *Handler) createAddress(c *gin.Context) {
 		address.IsDefault = true
 	}
 	addresses := append(u.Addresses, address)
-	if err := a.store.Users().ReplaceAddresses(c.Request.Context(), u.ID, addresses); err != nil {
-		httpx.Internal(c, err)
+	if !a.saveAddresses(c, u, addresses) {
 		return
 	}
 	httpx.Success(c, http.StatusCreated, address)
@@ -212,8 +224,7 @@ func (a *Handler) updateAddress(c *gin.Context) {
 		}
 	}
 	u.Addresses[index] = address
-	if err := a.store.Users().ReplaceAddresses(c.Request.Context(), u.ID, u.Addresses); err != nil {
-		httpx.Internal(c, err)
+	if !a.saveAddresses(c, u, u.Addresses) {
 		return
 	}
 	httpx.Success(c, http.StatusOK, address)
@@ -237,8 +248,7 @@ func (a *Handler) deleteAddress(c *gin.Context) {
 	if wasDefault && len(addresses) > 0 {
 		addresses[0].IsDefault = true
 	}
-	if err := a.store.Users().ReplaceAddresses(c.Request.Context(), u.ID, addresses); err != nil {
-		httpx.Internal(c, err)
+	if !a.saveAddresses(c, u, addresses) {
 		return
 	}
 	httpx.Success(c, http.StatusOK, gin.H{"deleted": true})

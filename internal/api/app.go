@@ -89,6 +89,35 @@ func (a *App) ReconcilePayments(ctx context.Context) (int, error) {
 	return a.orders.ReconcilePayments(ctx)
 }
 
+// RunReconcilers finishes interrupted work every interval until ctx ends:
+// stock releases and fulfilments, and, when payments is true, M-Pesa payments.
+// Runs never overlap here, and every step is conditional or keyed, so this is
+// safe beside cmd/payments or other API instances.
+func (a *App) RunReconcilers(ctx context.Context, every time.Duration, payments bool) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		run, cancel := context.WithTimeout(ctx, 4*time.Minute)
+		if err := a.ReconcilePendingRestocks(run); err != nil && ctx.Err() == nil {
+			slog.Error("stock reconciliation", "error", err)
+		}
+		if payments {
+			checked, err := a.ReconcilePayments(run)
+			if err != nil && ctx.Err() == nil {
+				slog.Error("payment reconciliation", "error", err)
+			} else if checked > 0 {
+				slog.Info("payments reconciled", "orders", checked)
+			}
+		}
+		cancel()
+	}
+}
+
 var success = httpx.Success
 var failure = httpx.Failure
 var notFound = httpx.NotFound

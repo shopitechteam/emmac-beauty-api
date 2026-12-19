@@ -89,5 +89,5 @@ func (a *Handler) getAdminOrder(c *gin.Context) {
 		internal(c, err)
 		return
 	}
-	success(c, 200, o.public())
+	success(c, 200, o.admin())
 }

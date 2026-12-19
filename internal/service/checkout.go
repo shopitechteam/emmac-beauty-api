@@ -19,7 +19,7 @@ var DeliveryOptions = []DeliveryOption{
 	{"nairobi-same-day", "Nairobi Same Day", "Order before 2pm — delivered today", "Today", 200, false},
 	{"nairobi-standard", "Nairobi Standard", "Delivered within 1–2 business days", "1–2 days", 150, false},
 	{"nationwide", "Nationwide Courier", "G4S / DHL — all 47 counties covered", "2–4 days", 350, false},
-	{"pickup", "Pick-Up Point", "Collect from our Westlands or Kilimani depot", "Next day", 0, true},
+	{"pickup", "Pick up at our shop", "Collect from Emmac Beauty in Mairo Inya, on the outskirts of Nyahururu, near the 4NTE and tuktuk stages. Look for the Emmac Beauty sign.", "Open 8am–6pm", 0, true},
 }
 
 func FindDeliveryOption(id string) (DeliveryOption, bool) {

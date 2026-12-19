@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"time"
@@ -20,15 +21,15 @@ func paymentAcknowledgement(o Order) gin.H {
 		accepted := o.Payment.Status == "pending" || o.Payment.Status == "paid"
 		message := "M-Pesa prompt sent. Complete it on your phone."
 		if o.Payment.Status == "needs_review" {
-			message = "M-Pesa could not confirm the prompt. Please wait while we verify your payment."
+			message = o.Payment.FailureReason
 		} else if o.Payment.Status == "failed" {
-			message = "M-Pesa could not start this payment. Your cart is ready to retry."
+			message = o.Payment.FailureReason + " Your bag is ready to try again."
 		} else if o.Payment.Status == "paid" {
 			message = "M-Pesa payment confirmed."
 		}
 		return gin.H{"accepted": accepted, "message": message, "isStubbed": false}
 	}
-	return gin.H{"accepted": true, "message": "Cash on delivery — pay when your order arrives", "isStubbed": false}
+	return gin.H{"accepted": true, "message": "Pay when you collect your order at our shop.", "isStubbed": false}
 }
 
 func (a *Handler) previousCheckout(c *gin.Context, key string) (Order, bool, error) {
@@ -91,6 +92,11 @@ func (a *Handler) placeOrder(c *gin.Context) {
 		bad(c, "This delivery option is unavailable for the selected county")
 		return
 	}
+	// Paying in person happens at the counter: delivered orders are paid by M-Pesa.
+	if in.PaymentMethod == "cod" && option.ID != "pickup" {
+		bad(c, "Pay at the shop is only for orders you pick up. Choose M-Pesa to have your order delivered.")
+		return
+	}
 	if in.PaymentMethod == "mpesa" {
 		phone, valid = service.NormalizeKenyanPhone(in.MpesaPhone)
 		if !valid {
@@ -136,22 +142,32 @@ func (a *Handler) placeOrder(c *gin.Context) {
 	// browser. Otherwise a cancelled request can leave a reservation behind.
 	checkoutCtx, finishCheckout := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 55*time.Second)
 	defer finishCheckout()
-	if err = a.inventory.Reserve(checkoutCtx, stockLines(items)); err != nil {
-		failure(c, 409, "CONFLICT", "An item sold out during checkout")
+	orderID := bson.NewObjectID()
+	if err = a.inventory.Reserve(checkoutCtx, orderID, stockLines(items)); err != nil {
+		if errors.Is(err, service.ErrInsufficientStock) {
+			failure(c, 409, "CONFLICT", "An item sold out during checkout")
+			return
+		}
+		internal(c, err)
 		return
+	}
+	releaseCheckout := func() {
+		if err := a.inventory.Release(checkoutCtx, orderID, stockLines(items), "Checkout did not complete"); err != nil {
+			slog.Error("releasing stock of an unfinished checkout", "order", orderID.Hex(), "error", err)
+		}
 	}
 	reference, err := newReference()
 	if err != nil {
-		_ = a.inventory.Release(checkoutCtx, stockLines(items))
+		releaseCheckout()
 		internal(c, err)
 		return
 	}
 	fee := deliveryFee(subtotal, option)
 	now := time.Now().UTC()
 	payment := orderPayment{Method: in.PaymentMethod, Status: "pending", Phone: in.MpesaPhone}
-	o := Order{ID: bson.NewObjectID(), Reference: reference, CheckoutKey: checkoutKey, User: currentUser(c).ID, Email: currentUser(c).Email, Items: items, Totals: orderTotals{Subtotal: subtotal, DeliveryFee: fee, Total: subtotal + fee, VATIncluded: vatIncluded(subtotal + fee)}, Delivery: orderDelivery{OptionID: option.ID, Label: option.Label, ETA: option.ETA, Fee: fee, IsPickup: option.IsPickup, Address: in.Address}, Payment: payment, Status: "pending", Timeline: []orderEvent{{Status: "pending", At: now, Note: "Order placed"}}, StockCommitted: true, CreatedAt: now, UpdatedAt: now}
+	o := Order{ID: orderID, Reference: reference, CheckoutKey: checkoutKey, User: currentUser(c).ID, Email: currentUser(c).Email, Items: items, Totals: orderTotals{Subtotal: subtotal, DeliveryFee: fee, Total: subtotal + fee, VATIncluded: vatIncluded(subtotal + fee)}, Delivery: orderDelivery{OptionID: option.ID, Label: option.Label, ETA: option.ETA, Fee: fee, IsPickup: option.IsPickup, Address: in.Address}, Payment: payment, Status: "pending", Timeline: []orderEvent{{Status: "pending", At: now, Note: "Order placed"}}, StockCommitted: true, CreatedAt: now, UpdatedAt: now}
 	if _, err = a.collection("orders").InsertOne(checkoutCtx, o); err != nil {
-		_ = a.inventory.Release(checkoutCtx, stockLines(items))
+		releaseCheckout()
 		if mongo.IsDuplicateKeyError(err) {
 			if existing, found, lookupErr := a.previousCheckout(c, checkoutKey); lookupErr == nil && found {
 				success(c, http.StatusOK, gin.H{"order": existing.public(), "payment": paymentAcknowledgement(existing)})
@@ -166,18 +182,25 @@ func (a *Handler) placeOrder(c *gin.Context) {
 	a.recordSale(checkoutCtx, items, false)
 	if in.PaymentMethod == "mpesa" {
 		accepted, pushErr := a.daraja.Push(checkoutCtx, o.Totals.Total, in.MpesaPhone, o.Reference)
+		pushedAt := time.Now().UTC()
 		if pushErr != nil {
 			var gatewayErr *service.DarajaError
 			uncertain := errors.As(pushErr, &gatewayErr) && gatewayErr.Ambiguous
+			// Only this request has seen the order, but the status condition keeps
+			// a reconciler that ran unusually late from being overwritten.
+			pending := bson.M{"_id": o.ID, "payment.status": "pending"}
 			if uncertain {
-				o.Payment.Status = "needs_review"
-				o.Payment.FailureReason = "STK push result is unknown; verify before retrying"
-				_, err = a.collection("orders").UpdateByID(checkoutCtx, o.ID, bson.M{"$set": bson.M{"payment.status": o.Payment.Status, "payment.failureReason": o.Payment.FailureReason}})
+				event := paymentEvent{Type: "needs_review", At: pushedAt, Message: pushUnknownReason, Source: "checkout", Detail: pushErr.Error()}
+				_, err = a.collection("orders").UpdateOne(checkoutCtx, pending, bson.M{"$set": bson.M{"payment.status": "needs_review", "payment.reviewKind": reviewPushUnknown, "payment.failureReason": pushUnknownReason, "updatedAt": pushedAt}, "$push": bson.M{"payment.events": event}})
 			} else {
-				o.Payment.Status = "failed"
-				o.Payment.FailureReason = "Daraja rejected the STK push"
-				o.Status = "cancelled"
-				_, err = a.collection("orders").UpdateByID(checkoutCtx, o.ID, bson.M{"$set": bson.M{"payment.status": o.Payment.Status, "payment.failureReason": o.Payment.FailureReason, "status": "cancelled", "cancelledAt": time.Now().UTC()}})
+				reason := service.PushFailureMessage(pushErr)
+				note := "Payment not completed: " + reason
+				event := paymentEvent{Type: "prompt_failed", At: pushedAt, Message: reason, Source: "checkout", Detail: pushErr.Error()}
+				if gatewayErr != nil {
+					event.Code = gatewayErr.Code
+				}
+				timeline := append(o.Timeline, orderEvent{Status: "cancelled", At: pushedAt, Note: note})
+				_, err = a.collection("orders").UpdateOne(checkoutCtx, pending, bson.M{"$set": bson.M{"payment.status": "failed", "payment.failureReason": reason, "status": "cancelled", "cancelledAt": pushedAt, "cancellationReason": note, "timeline": timeline, "updatedAt": pushedAt}, "$push": bson.M{"payment.events": event}})
 				if err == nil {
 					err = a.finishRestock(checkoutCtx, o)
 				}
@@ -186,10 +209,10 @@ func (a *Handler) placeOrder(c *gin.Context) {
 				internal(c, err)
 				return
 			}
+			_ = a.collection("orders").FindOne(checkoutCtx, bson.M{"_id": o.ID}).Decode(&o)
 		} else {
-			o.Payment.ProviderRef = accepted.CheckoutRequestID
-			o.Payment.MerchantRequestID = accepted.MerchantRequestID
-			_, err = a.collection("orders").UpdateByID(checkoutCtx, o.ID, bson.M{"$set": bson.M{"payment.providerRef": accepted.CheckoutRequestID, "payment.merchantRequestId": accepted.MerchantRequestID}})
+			event := paymentEvent{Type: "prompt_sent", At: pushedAt, Message: "M-Pesa prompt sent to " + in.MpesaPhone + ".", Source: "checkout", Detail: accepted.CustomerMessage}
+			_, err = a.collection("orders").UpdateOne(checkoutCtx, bson.M{"_id": o.ID, "payment.providerRef": optional("")}, bson.M{"$set": bson.M{"payment.providerRef": accepted.CheckoutRequestID, "payment.merchantRequestId": accepted.MerchantRequestID, "payment.promptedAt": pushedAt}, "$push": bson.M{"payment.events": event}})
 			if err != nil {
 				internal(c, err)
 				return

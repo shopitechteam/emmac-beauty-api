@@ -65,9 +65,13 @@ func (r Users) UpdateProfile(ctx context.Context, id bson.ObjectID, firstName, l
 	return err
 }
 
-func (r Users) ReplaceAddresses(ctx context.Context, id bson.ObjectID, addresses []domain.SavedAddress) error {
-	_, err := r.store.Collection("users").UpdateOne(ctx, bson.M{"_id": id, "status": "active"}, bson.M{"$set": bson.M{"addresses": addresses, "updatedAt": time.Now().UTC()}})
-	return err
+func (r Users) ReplaceAddresses(ctx context.Context, id bson.ObjectID, updatedAt time.Time, addresses []domain.SavedAddress) (bool, error) {
+	next := time.Now().UTC()
+	if next.Before(updatedAt.Add(time.Millisecond)) {
+		next = updatedAt.Add(time.Millisecond)
+	}
+	result, err := r.store.Collection("users").UpdateOne(ctx, bson.M{"_id": id, "status": "active", "updatedAt": updatedAt}, bson.M{"$set": bson.M{"addresses": addresses, "updatedAt": next}})
+	return err == nil && result.MatchedCount > 0, err
 }
 
 func (r Users) ChangePassword(ctx context.Context, id bson.ObjectID, hash string) error {

@@ -20,6 +20,7 @@ func (a *Handler) Register(v *gin.RouterGroup) {
 	admin.PATCH("/products/:id", a.updateProduct)
 	admin.DELETE("/products/:id", a.deleteProduct)
 	admin.POST("/products/:id/stock", a.adjustStock)
+	admin.GET("/products/:id/stock-movements", a.listStockMovements)
 	for _, name := range []string{"categories", "brands"} {
 		n := name
 		g := admin.Group("/" + n)

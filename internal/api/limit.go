@@ -21,7 +21,7 @@ func (a *App) rateLimit(prefix string, max int64, window time.Duration) gin.Hand
 		if err != nil {
 			peer = c.Request.RemoteAddr
 		}
-		if strings.HasPrefix(prefix, "review-") {
+		if strings.HasPrefix(prefix, "review-") || strings.HasPrefix(prefix, "account-") {
 			if id := currentUser(c).ID; !id.IsZero() {
 				peer = id.Hex()
 			}

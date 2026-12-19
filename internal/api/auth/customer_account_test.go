@@ -73,9 +73,16 @@ func TestCustomerAccountManagement(t *testing.T) {
 	if result["data"].(map[string]any)["isDefault"] != true {
 		t.Fatalf("first address must be default: %v", result)
 	}
+	staleUser, err := store.Users().ActiveByID(context.Background(), userID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	second := `{"label":"Work","firstName":"Amina","lastName":"Wanjiku","phone":"0712345678","addressLine":"Westlands","town":"Nairobi","county":"Nairobi"}`
 	status, result = request("POST", "/api/v1/auth/addresses", access, second)
 	must(status, 201, result)
+	if saved, err := store.Users().ReplaceAddresses(context.Background(), userID, staleUser.UpdatedAt, staleUser.Addresses); err != nil || saved {
+		t.Fatalf("stale address update was accepted: saved=%v err=%v", saved, err)
+	}
 	secondID := result["data"].(map[string]any)["id"].(string)
 	status, result = request("PATCH", "/api/v1/auth/addresses/"+secondID, access, `{"label":"Work","firstName":"Amina","lastName":"Wanjiku","phone":"0712345678","addressLine":"Parklands","town":"Nairobi","county":"Nairobi","isDefault":true}`)
 	must(status, 200, result)

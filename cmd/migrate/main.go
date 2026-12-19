@@ -28,9 +28,17 @@ type legacyProduct struct {
 	} `bson:"variants"`
 }
 
+var migrations = map[string]func(context.Context, *repository.Store) error{
+	"variant-media": migrateMedia,
+	"inventory-ledger": func(ctx context.Context, store *repository.Store) error {
+		_, err := migrateInventory(ctx, store)
+		return err
+	},
+}
+
 func main() {
-	if len(os.Args) != 2 || os.Args[1] != "variant-media" {
-		slog.Error("usage: go run ./cmd/migrate variant-media")
+	if len(os.Args) != 2 || migrations[os.Args[1]] == nil {
+		slog.Error("usage: go run ./cmd/migrate variant-media|inventory-ledger")
 		os.Exit(2)
 	}
 	cfg, err := config.LoadConfig()
@@ -46,8 +54,8 @@ func main() {
 		os.Exit(1)
 	}
 	defer store.Close(context.Background())
-	if err := migrateMedia(ctx, store); err != nil {
-		slog.Error("media migration", "error", err)
+	if err := migrations[os.Args[1]](ctx, store); err != nil {
+		slog.Error("migration "+os.Args[1], "error", err)
 		os.Exit(1)
 	}
 }
