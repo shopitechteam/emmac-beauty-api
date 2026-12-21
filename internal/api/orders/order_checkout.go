@@ -134,9 +134,14 @@ func (a *Handler) placeOrder(c *gin.Context) {
 		for _, v := range line["attributes"].([]bson.M) {
 			attrs = append(attrs, v)
 		}
-		i := orderItem{ID: bson.NewObjectID(), Product: pid, Variant: vid, SKU: line["sku"].(string), Name: line["name"].(string), Brand: line["brand"].(string), Slug: line["slug"].(string), ImageURL: line["imageUrl"].(string), Attributes: attrs, UnitPrice: price, Quantity: qty, LineTotal: price * qty, OnRequest: line["isOnRequest"].(bool)}
+		i := orderItem{ID: bson.NewObjectID(), Product: pid, Variant: vid, SKU: line["sku"].(string), Name: line["name"].(string), Brand: line["brand"].(string), Slug: line["slug"].(string), ImageURL: line["imageUrl"].(string), Attributes: attrs, UnitPrice: price, ListPrice: price, Quantity: qty, LineTotal: price * qty, OnRequest: line["isOnRequest"].(bool)}
 		subtotal += i.LineTotal
 		items = append(items, i)
+	}
+	// The buying price at the time of sale, for profit records.
+	if err = a.snapshotCosts(c.Request.Context(), items); err != nil {
+		internal(c, err)
+		return
 	}
 	// Once stock is reserved, complete the order even if the buyer closes the
 	// browser. Otherwise a cancelled request can leave a reservation behind.
@@ -181,47 +186,9 @@ func (a *Handler) placeOrder(c *gin.Context) {
 	}
 	a.recordSale(checkoutCtx, items, false)
 	if in.PaymentMethod == "mpesa" {
-		accepted, pushErr := a.daraja.Push(checkoutCtx, o.Totals.Total, in.MpesaPhone, o.Reference)
-		pushedAt := time.Now().UTC()
-		if pushErr != nil {
-			var gatewayErr *service.DarajaError
-			uncertain := errors.As(pushErr, &gatewayErr) && gatewayErr.Ambiguous
-			// Only this request has seen the order, but the status condition keeps
-			// a reconciler that ran unusually late from being overwritten.
-			pending := bson.M{"_id": o.ID, "payment.status": "pending"}
-			if uncertain {
-				event := paymentEvent{Type: "needs_review", At: pushedAt, Message: pushUnknownReason, Source: "checkout", Detail: pushErr.Error()}
-				_, err = a.collection("orders").UpdateOne(checkoutCtx, pending, bson.M{"$set": bson.M{"payment.status": "needs_review", "payment.reviewKind": reviewPushUnknown, "payment.failureReason": pushUnknownReason, "updatedAt": pushedAt}, "$push": bson.M{"payment.events": event}})
-			} else {
-				reason := service.PushFailureMessage(pushErr)
-				note := "Payment not completed: " + reason
-				event := paymentEvent{Type: "prompt_failed", At: pushedAt, Message: reason, Source: "checkout", Detail: pushErr.Error()}
-				if gatewayErr != nil {
-					event.Code = gatewayErr.Code
-				}
-				timeline := append(o.Timeline, orderEvent{Status: "cancelled", At: pushedAt, Note: note})
-				_, err = a.collection("orders").UpdateOne(checkoutCtx, pending, bson.M{"$set": bson.M{"payment.status": "failed", "payment.failureReason": reason, "status": "cancelled", "cancelledAt": pushedAt, "cancellationReason": note, "timeline": timeline, "updatedAt": pushedAt}, "$push": bson.M{"payment.events": event}})
-				if err == nil {
-					err = a.finishRestock(checkoutCtx, o)
-				}
-			}
-			if err != nil {
-				internal(c, err)
-				return
-			}
-			_ = a.collection("orders").FindOne(checkoutCtx, bson.M{"_id": o.ID}).Decode(&o)
-		} else {
-			event := paymentEvent{Type: "prompt_sent", At: pushedAt, Message: "M-Pesa prompt sent to " + in.MpesaPhone + ".", Source: "checkout", Detail: accepted.CustomerMessage}
-			_, err = a.collection("orders").UpdateOne(checkoutCtx, bson.M{"_id": o.ID, "payment.providerRef": optional("")}, bson.M{"$set": bson.M{"payment.providerRef": accepted.CheckoutRequestID, "payment.merchantRequestId": accepted.MerchantRequestID, "payment.promptedAt": pushedAt}, "$push": bson.M{"payment.events": event}})
-			if err != nil {
-				internal(c, err)
-				return
-			}
-			if err := a.applyStoredSTKCallback(checkoutCtx, accepted.CheckoutRequestID); err != nil {
-				internal(c, err)
-				return
-			}
-			_ = a.collection("orders").FindOne(checkoutCtx, bson.M{"_id": o.ID}).Decode(&o)
+		if o, err = a.promptPayment(checkoutCtx, o, in.MpesaPhone, "checkout"); err != nil {
+			internal(c, err)
+			return
 		}
 	}
 	if o.Payment.Status != "failed" {
@@ -229,4 +196,52 @@ func (a *Handler) placeOrder(c *gin.Context) {
 		_, _ = a.collection("carts").UpdateByID(checkoutCtx, doc.ID, bson.M{"$set": bson.M{"items": bson.A{}, "updatedAt": time.Now().UTC()}})
 	}
 	success(c, http.StatusCreated, gin.H{"order": o.public(), "payment": paymentAcknowledgement(o)})
+}
+
+// promptPayment sends the M-Pesa prompt for a placed order and records the
+// outcome: the prompt's checkout ID, or a failure that cancels the order and
+// returns its stock, or a review when the gateway's answer was ambiguous. It
+// returns the order as stored afterwards. source names who asked, for the
+// payment history: checkout or till.
+func (a *Handler) promptPayment(ctx context.Context, o Order, phone, source string) (Order, error) {
+	accepted, pushErr := a.daraja.Push(ctx, o.Totals.Total, phone, o.Reference)
+	pushedAt := time.Now().UTC()
+	var err error
+	if pushErr != nil {
+		var gatewayErr *service.DarajaError
+		uncertain := errors.As(pushErr, &gatewayErr) && gatewayErr.Ambiguous
+		// Only this request has seen the order, but the status condition keeps
+		// a reconciler that ran unusually late from being overwritten.
+		pending := bson.M{"_id": o.ID, "payment.status": "pending"}
+		if uncertain {
+			event := paymentEvent{Type: "needs_review", At: pushedAt, Message: pushUnknownReason, Source: source, Detail: pushErr.Error()}
+			_, err = a.collection("orders").UpdateOne(ctx, pending, bson.M{"$set": bson.M{"payment.status": "needs_review", "payment.reviewKind": reviewPushUnknown, "payment.failureReason": pushUnknownReason, "updatedAt": pushedAt}, "$push": bson.M{"payment.events": event}})
+		} else {
+			reason := service.PushFailureMessage(pushErr)
+			note := "Payment not completed: " + reason
+			event := paymentEvent{Type: "prompt_failed", At: pushedAt, Message: reason, Source: source, Detail: pushErr.Error()}
+			if gatewayErr != nil {
+				event.Code = gatewayErr.Code
+			}
+			timeline := append(o.Timeline, orderEvent{Status: "cancelled", At: pushedAt, Note: note})
+			_, err = a.collection("orders").UpdateOne(ctx, pending, bson.M{"$set": bson.M{"payment.status": "failed", "payment.failureReason": reason, "status": "cancelled", "cancelledAt": pushedAt, "cancellationReason": note, "timeline": timeline, "updatedAt": pushedAt}, "$push": bson.M{"payment.events": event}})
+			if err == nil {
+				err = a.finishRestock(ctx, o)
+			}
+		}
+		if err != nil {
+			return o, err
+		}
+	} else {
+		event := paymentEvent{Type: "prompt_sent", At: pushedAt, Message: "M-Pesa prompt sent to " + phone + ".", Source: source, Detail: accepted.CustomerMessage}
+		_, err = a.collection("orders").UpdateOne(ctx, bson.M{"_id": o.ID, "payment.providerRef": optional("")}, bson.M{"$set": bson.M{"payment.providerRef": accepted.CheckoutRequestID, "payment.merchantRequestId": accepted.MerchantRequestID, "payment.promptedAt": pushedAt}, "$push": bson.M{"payment.events": event}})
+		if err != nil {
+			return o, err
+		}
+		if err := a.applyStoredSTKCallback(ctx, accepted.CheckoutRequestID); err != nil {
+			return o, err
+		}
+	}
+	err = a.collection("orders").FindOne(ctx, bson.M{"_id": o.ID}).Decode(&o)
+	return o, err
 }

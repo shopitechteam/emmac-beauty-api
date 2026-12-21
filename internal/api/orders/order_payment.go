@@ -115,6 +115,9 @@ func (a *Handler) applyPaymentOutcome(ctx context.Context, r providerResult) err
 			if r.State == "failed" && o.Status != "cancelled" && o.StockCommitted {
 				return a.finishRestock(ctx, o)
 			}
+			if r.State == "paid" && o.Channel == channelShop && o.Status == "pending" {
+				return a.finishFulfilment(ctx, o)
+			}
 			return nil
 		}
 	}
@@ -188,11 +191,22 @@ func paymentTransition(o Order, r providerResult, now time.Time) (bson.M, bson.M
 		message = "Payment of " + service.KES(o.Totals.Total) + " received. M-Pesa receipt " + r.Receipt + "."
 	}
 	if o.Status == "pending" {
-		set["status"] = "processing"
-		set["timeline"] = append(o.Timeline, orderEvent{Status: "processing", At: now, Note: "M-Pesa payment confirmed"})
+		set["status"], set["timeline"] = paidStatus(o, orderEvent{At: now, Note: "M-Pesa payment confirmed"})
 	}
 	event := paymentEvent{Type: "paid", At: now, Message: message, Code: r.Code, Source: r.Via, Detail: detail}
 	return filter, bson.M{"$set": set, "$push": bson.M{"payment.events": event}}
+}
+
+// paidStatus is where a pending order goes once its payment is confirmed: an
+// online order starts being prepared; a shop sale is handed over at once, so
+// its stock leaves the shelf. It returns the status and the new timeline.
+func paidStatus(o Order, event orderEvent) (string, []orderEvent) {
+	event.Status = "processing"
+	if o.Channel == channelShop {
+		event.Status = "delivered"
+		event.Note += "; handed over in the shop"
+	}
+	return event.Status, append(o.Timeline, event)
 }
 
 // optional matches a string field that may be empty, null or not yet written.
@@ -273,20 +287,20 @@ func (a *Handler) resolvePaymentReview(c *gin.Context) {
 	set := bson.M{"payment.confirmedVia": "manual", "payment.reviewKind": "", "updatedAt": now}
 	event := paymentEvent{At: now, Source: "staff:" + staff.Hex(), Detail: note}
 	if in.Decision == "paid" {
-		if o.Status == "cancelled" {
-			failure(c, 409, "CONFLICT", "Cancelled order needs a refund review")
-			return
-		}
 		receipt := strings.TrimSpace(in.Receipt)
 		set["payment.status"] = "paid"
 		set["payment.receipt"] = receipt
 		set["payment.paidAt"] = now
 		set["payment.failureReason"] = ""
-		if o.Status == "pending" {
-			set["status"] = "processing"
-			set["timeline"] = append(o.Timeline, orderEvent{Status: "processing", At: now, Note: "Payment manually verified: " + note, By: staff})
-		}
 		event.Type, event.Message = "paid", "Our team confirmed your payment. M-Pesa receipt "+receipt+"."
+		switch o.Status {
+		case "pending":
+			set["status"], set["timeline"] = paidStatus(o, orderEvent{At: now, Note: "Payment manually verified: " + note, By: staff})
+		case "cancelled":
+			// Money that arrived after the order was cancelled goes back.
+			set["refundDue"] = o.Totals.Total - o.Payment.RefundedTotal
+			event.Message = "Our team confirmed your payment (M-Pesa receipt " + receipt + "). As this order was cancelled, we will refund " + service.KES(o.Totals.Total-o.Payment.RefundedTotal) + "."
+		}
 	} else {
 		if o.Payment.PaidAt != nil || o.Status != "pending" {
 			failure(c, 409, "CONFLICT", "A recorded payment cannot be failed without a refund workflow")
@@ -313,6 +327,12 @@ func (a *Handler) resolvePaymentReview(c *gin.Context) {
 	}
 	if in.Decision == "failed" && o.StockCommitted {
 		if err := a.finishRestock(c.Request.Context(), o); err != nil {
+			internal(c, err)
+			return
+		}
+	}
+	if in.Decision == "paid" && o.Channel == channelShop && o.Status == "pending" {
+		if err := a.finishFulfilment(c.Request.Context(), o); err != nil {
 			internal(c, err)
 			return
 		}

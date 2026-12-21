@@ -33,7 +33,7 @@ type VariantState struct {
 type Movement struct {
 	ID        bson.ObjectID `bson:"_id" json:"id"`
 	Key       string        `bson:"key" json:"-"`
-	Type      string        `bson:"type" json:"type"` // reserve, release, fulfil, adjust, opening, removed
+	Type      string        `bson:"type" json:"type"` // reserve, release, fulfil, return, adjust, opening, removed
 	Product   bson.ObjectID `bson:"product" json:"productId"`
 	Variant   bson.ObjectID `bson:"variant" json:"variantId"`
 	SKU       string        `bson:"sku" json:"sku"`

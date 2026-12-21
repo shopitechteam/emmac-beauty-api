@@ -47,6 +47,22 @@ func (a *Handler) ReconcilePendingRestocks(ctx context.Context) error {
 		{bson.M{"status": "cancelled", "stockCommitted": true}, a.finishRestock},
 		{bson.M{"status": bson.M{"$in": bson.A{"shipped", "delivered"}}, "stockCommitted": true, "stockFulfilled": bson.M{"$ne": true}}, a.finishFulfilment},
 	}
+	// Returns staff chose to restock whose units are not back on sale yet.
+	cur, err := a.collection("orders").Find(ctx, bson.M{"returns": bson.M{"$elemMatch": bson.M{"restock": true, "restocked": false}}})
+	if err != nil {
+		return err
+	}
+	var returned []Order
+	if err := cur.All(ctx, &returned); err != nil {
+		return err
+	}
+	for _, o := range returned {
+		for _, ret := range o.Returns {
+			if err := a.finishReturn(ctx, o, ret); err != nil {
+				return err
+			}
+		}
+	}
 	for _, step := range pending {
 		cur, err := a.collection("orders").Find(ctx, step.filter)
 		if err != nil {

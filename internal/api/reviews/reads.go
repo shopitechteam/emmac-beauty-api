@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"math"
+	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/auth"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/httpx"
@@ -242,6 +244,8 @@ func (a *Handler) eligibility(c *gin.Context) {
 	httpx.Success(c, 200, gin.H{"canReview": true, "reason": "ok", "hasPurchased": purchased})
 }
 
+// listAdmin is the moderation queue: every status, with the product each
+// review belongs to, since the queue mixes products together.
 func (a *Handler) listAdmin(c *gin.Context) {
 	filter := bson.M{}
 	if status := c.Query("status"); status != "" {
@@ -251,31 +255,137 @@ func (a *Handler) listAdmin(c *gin.Context) {
 		}
 		filter["status"] = status
 	}
+	if raw := c.Query("productId"); raw != "" {
+		id, err := bson.ObjectIDFromHex(raw)
+		if err != nil {
+			httpx.Bad(c, "Invalid productId")
+			return
+		}
+		filter["product"] = id
+	}
+	if raw := c.Query("rating"); raw != "" {
+		rating, err := strconv.Atoi(raw)
+		if err != nil || rating < 1 || rating > 5 {
+			httpx.Bad(c, "Invalid rating")
+			return
+		}
+		filter["rating"] = rating
+	}
+	if c.Query("verifiedOnly") == "true" {
+		filter["verifiedPurchase"] = true
+	}
+	if c.Query("withPhotos") == "true" {
+		filter["imageKeys.0"] = bson.M{"$exists": true}
+	}
+	if q := strings.TrimSpace(c.Query("q")); q != "" {
+		filter["comment"] = bson.M{"$regex": regexp.QuoteMeta(q), "$options": "i"}
+	}
+	sort := bson.D{{Key: "createdAt", Value: -1}}
+	switch c.DefaultQuery("sort", "recent") {
+	case "recent":
+	case "oldest":
+		sort = bson.D{{Key: "createdAt", Value: 1}}
+	case "helpful":
+		sort = bson.D{{Key: "helpfulScore", Value: -1}, {Key: "createdAt", Value: -1}}
+	case "rating_high":
+		sort = bson.D{{Key: "rating", Value: -1}, {Key: "createdAt", Value: -1}}
+	case "rating_low":
+		sort = bson.D{{Key: "rating", Value: 1}, {Key: "createdAt", Value: -1}}
+	case "photos":
+		filter["imageKeys.0"] = bson.M{"$exists": true}
+	default:
+		httpx.Bad(c, "Invalid sort")
+		return
+	}
+	ctx := c.Request.Context()
 	page, limit := httpx.PageLimit(c)
-	total, err := a.collection().CountDocuments(c.Request.Context(), filter)
+	total, err := a.collection().CountDocuments(ctx, filter)
 	if err != nil {
 		httpx.Internal(c, err)
 		return
 	}
-	cur, err := a.collection().Find(c.Request.Context(), filter, options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}}).SetSkip((page-1)*limit).SetLimit(limit))
+	cur, err := a.collection().Find(ctx, filter, options.Find().SetSort(sort).SetSkip((page-1)*limit).SetLimit(limit))
 	if err != nil {
 		httpx.Internal(c, err)
 		return
 	}
-	defer cur.Close(c.Request.Context())
+	defer cur.Close(ctx)
 	rows := []review{}
-	if err = cur.All(c.Request.Context(), &rows); err != nil {
+	if err = cur.All(ctx, &rows); err != nil {
 		httpx.Internal(c, err)
 		return
 	}
-	users, err := a.usersFor(c.Request.Context(), rows)
+	items, err := a.adminReviews(ctx, rows, auth.CurrentUser(c).ID)
 	if err != nil {
 		httpx.Internal(c, err)
 		return
+	}
+	httpx.PageResponse(c, items, total, page, limit)
+}
+
+// adminReviews renders reviews with their authors and products attached.
+func (a *Handler) adminReviews(ctx context.Context, rows []review, current bson.ObjectID) ([]gin.H, error) {
+	users, err := a.usersFor(ctx, rows)
+	if err != nil {
+		return nil, err
+	}
+	ids := bson.A{}
+	for _, r := range rows {
+		ids = append(ids, r.Product)
+	}
+	products := map[bson.ObjectID]gin.H{}
+	if len(ids) > 0 {
+		cur, err := a.store.Collection("products").Find(ctx, bson.M{"_id": bson.M{"$in": ids}}, options.Find().SetProjection(bson.M{"name": 1, "slug": 1}))
+		if err != nil {
+			return nil, err
+		}
+		var found []struct {
+			ID   bson.ObjectID `bson:"_id"`
+			Name string        `bson:"name"`
+			Slug string        `bson:"slug"`
+		}
+		if err = cur.All(ctx, &found); err != nil {
+			return nil, err
+		}
+		for _, p := range found {
+			products[p.ID] = gin.H{"id": p.ID.Hex(), "name": p.Name, "slug": p.Slug}
+		}
 	}
 	items := make([]gin.H, 0, len(rows))
 	for _, r := range rows {
-		items = append(items, a.publicReview(r, users, auth.CurrentUser(c).ID))
+		item := a.publicReview(r, users, current)
+		if p, ok := products[r.Product]; ok {
+			item["product"] = p
+		} else {
+			item["product"] = gin.H{"id": r.Product.Hex(), "name": "Deleted product", "slug": ""}
+		}
+		item["moderationNote"] = r.ModerationNote
+		items = append(items, item)
 	}
-	httpx.PageResponse(c, items, total, page, limit)
+	return items, nil
+}
+
+func (a *Handler) counts(c *gin.Context) {
+	ctx := c.Request.Context()
+	cur, err := a.collection().Aggregate(ctx, mongo.Pipeline{{{Key: "$group", Value: bson.M{"_id": "$status", "n": bson.M{"$sum": 1}}}}})
+	if err != nil {
+		httpx.Internal(c, err)
+		return
+	}
+	var rows []struct {
+		ID string `bson:"_id"`
+		N  int    `bson:"n"`
+	}
+	if err = cur.All(ctx, &rows); err != nil {
+		httpx.Internal(c, err)
+		return
+	}
+	out := gin.H{"pending": 0, "published": 0, "rejected": 0, "total": 0}
+	total := 0
+	for _, r := range rows {
+		out[r.ID] = r.N
+		total += r.N
+	}
+	out["total"] = total
+	httpx.Success(c, 200, out)
 }

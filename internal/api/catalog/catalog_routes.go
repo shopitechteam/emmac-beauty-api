@@ -21,6 +21,16 @@ func (a *Handler) Register(v *gin.RouterGroup) {
 	admin.DELETE("/products/:id", a.deleteProduct)
 	admin.POST("/products/:id/stock", a.adjustStock)
 	admin.GET("/products/:id/stock-movements", a.listStockMovements)
+	admin.POST("/products/:id/discount", a.setDiscount)
+	admin.PUT("/products/:id/variants/:variantId/media", a.setVariantMedia)
+	admin.GET("/inventory", a.inventoryReport)
+	v.GET("/collections", a.homeShelves)
+	v.GET("/collections/:slug", a.shelfBySlug)
+	admin.GET("/collections", a.listShelves)
+	admin.PATCH("/collections/:id", a.updateShelf)
+	admin.GET("/collections/pins/:productId", a.productPins)
+	admin.POST("/collections/:id/pin", a.pinProduct)
+	admin.DELETE("/collections/:id/pin/:productId", a.unpinProduct)
 	for _, name := range []string{"categories", "brands"} {
 		n := name
 		g := admin.Group("/" + n)

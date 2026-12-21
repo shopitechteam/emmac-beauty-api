@@ -38,15 +38,35 @@ func (a *Handler) listProducts(admin bool) gin.HandlerFunc {
 		if s := c.Query("brandSlug"); s != "" {
 			filter["brandSlug"] = s
 		}
-		if s := c.Query("q"); s != "" {
+		if s := strings.TrimSpace(c.Query("q")); s != "" {
 			safe := regexp.QuoteMeta(s)
-			filter["$or"] = bson.A{bson.M{"name": bson.M{"$regex": safe, "$options": "i"}}, bson.M{"brand": bson.M{"$regex": safe, "$options": "i"}}}
+			term := bson.M{"$regex": safe, "$options": "i"}
+			matches := bson.A{
+				bson.M{"name": term},
+				bson.M{"brand": term},
+				bson.M{"description": term},
+				bson.M{"shortDescription": term},
+				bson.M{"tags": term},
+			}
+			categoryIDs, err := a.categoryIDsForSearch(c.Request.Context(), safe, admin)
+			if err != nil {
+				internal(c, err)
+				return
+			}
+			if len(categoryIDs) > 0 {
+				matches = append(matches, bson.M{"category": bson.M{"$in": categoryIDs}})
+			}
+			filter["$or"] = matches
 		}
 		if s := c.Query("featured"); s == "true" {
 			filter["isFeatured"] = true
 		}
-		if s := c.Query("inStock"); s == "true" {
+		switch c.Query("inStock") {
+		case "true":
 			filter["inStock"] = true
+		case "false":
+			// Nothing sellable left: the admin's out-of-stock count and filter.
+			filter["inStock"] = false
 		}
 		if s := c.Query("onSale"); s == "true" {
 			filter["isOnSale"] = true
@@ -170,14 +190,17 @@ func (a *Handler) listProducts(admin bool) gin.HandlerFunc {
 		}
 		defer cur.Close(c.Request.Context())
 		items := []gin.H{}
+		full := admin && c.Query("view") == "full"
+		var listed []Product
 		for cur.Next(c.Request.Context()) {
 			var p Product
 			if err = cur.Decode(&p); err != nil {
 				internal(c, err)
 				return
 			}
-			if admin && c.Query("view") == "full" {
+			if full {
 				items = append(items, a.adminProduct(p))
+				listed = append(listed, p)
 			} else {
 				items = append(items, a.productCard(p))
 			}
@@ -185,6 +208,12 @@ func (a *Handler) listProducts(admin bool) gin.HandlerFunc {
 		if err = cur.Err(); err != nil {
 			internal(c, err)
 			return
+		}
+		if full {
+			if err = a.nameCategories(c.Request.Context(), items, listed); err != nil {
+				internal(c, err)
+				return
+			}
 		}
 		pageResponse(c, items, total, page, limit)
 	}
@@ -217,7 +246,12 @@ func (a *Handler) getProductByID(c *gin.Context) {
 		internal(c, err)
 		return
 	}
-	success(c, 200, a.adminProduct(p))
+	out := a.adminProduct(p)
+	if err := a.nameCategories(c.Request.Context(), []gin.H{out}, []Product{p}); err != nil {
+		internal(c, err)
+		return
+	}
+	success(c, 200, out)
 }
 
 func (a *Handler) createProduct(c *gin.Context) {
@@ -278,7 +312,12 @@ func (a *Handler) createProduct(c *gin.Context) {
 		internal(c, err)
 		return
 	}
-	success(c, 201, a.adminProduct(p))
+	out := a.adminProduct(p)
+	if err := a.nameCategories(c.Request.Context(), []gin.H{out}, []Product{p}); err != nil {
+		internal(c, err)
+		return
+	}
+	success(c, 201, out)
 }
 func (a *Handler) updateProduct(c *gin.Context) {
 	id, ok := idParam(c)
@@ -305,21 +344,37 @@ func (a *Handler) updateProduct(c *gin.Context) {
 		return
 	}
 	if raw, ok := patch["variants"].([]any); ok {
-		bySKU := map[string]bson.ObjectID{}
+		// A variant keeps its id when the client names it, or else when its
+		// SKU is unchanged, so renaming a SKU does not make it a new variant.
+		bySKU, byID := map[string]bson.ObjectID{}, map[string]bson.ObjectID{}
 		for _, v := range existing.Variants {
 			bySKU[v.SKU] = v.ID
+			byID[v.ID.Hex()] = v.ID
 		}
 		for _, item := range raw {
 			if v, ok := item.(map[string]any); ok {
-				if previous, ok := bySKU[strings.ToUpper(stringValue(v["sku"]))]; ok {
+				if previous, ok := byID[stringValue(v["id"])]; ok {
+					v["_id"] = previous
+				} else if previous, ok := bySKU[strings.ToUpper(stringValue(v["sku"]))]; ok {
 					v["_id"] = previous
 				}
+				delete(v, "id")
 			}
 		}
 	}
 	if err := a.prepareProduct(c, patch); err != nil {
 		bad(c, err.Error())
 		return
+	}
+	if raw, ok := patch["variants"].([]any); ok {
+		var stored struct {
+			Variants []bson.M `bson:"variants"`
+		}
+		if err := a.collection("products").FindOne(c.Request.Context(), bson.M{"_id": id}).Decode(&stored); err != nil {
+			internal(c, err)
+			return
+		}
+		keepUnsentFields(stored.Variants, raw)
 	}
 	if name, ok := patch["name"].(string); ok {
 		if _, has := patch["slug"]; !has {
@@ -383,4 +438,49 @@ func (a *Handler) deleteProduct(c *gin.Context) {
 		return
 	}
 	c.Status(204)
+}
+
+// categoryIDsForSearch includes descendants so a parent category name finds
+// products assigned to its child and grandchild categories.
+func (a *Handler) categoryIDsForSearch(ctx context.Context, safe string, admin bool) (bson.A, error) {
+	term := bson.M{"$regex": safe, "$options": "i"}
+	filter := bson.M{"$or": bson.A{bson.M{"name": term}, bson.M{"slug": term}}}
+	if !admin {
+		filter["isActive"] = true
+	}
+	cur, err := a.collection("categories").Find(ctx, filter, options.Find().SetProjection(bson.M{"_id": 1}))
+	if err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		ID bson.ObjectID `bson:"_id"`
+	}
+	if err = cur.All(ctx, &rows); err != nil {
+		return nil, err
+	}
+	ids := bson.A{}
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	frontier := ids
+	for depth := 0; depth < 2 && len(frontier) > 0; depth++ {
+		childFilter := bson.M{"parent": bson.M{"$in": frontier}}
+		if !admin {
+			childFilter["isActive"] = true
+		}
+		cur, err = a.collection("categories").Find(ctx, childFilter, options.Find().SetProjection(bson.M{"_id": 1}))
+		if err != nil {
+			return nil, err
+		}
+		rows = nil
+		if err = cur.All(ctx, &rows); err != nil {
+			return nil, err
+		}
+		frontier = bson.A{}
+		for _, row := range rows {
+			frontier = append(frontier, row.ID)
+		}
+		ids = append(ids, frontier...)
+	}
+	return ids, nil
 }

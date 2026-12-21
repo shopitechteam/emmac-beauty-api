@@ -1,6 +1,8 @@
 package catalog
 
 import (
+	"sync/atomic"
+
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/auth"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/httpx"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/config"
@@ -15,6 +17,8 @@ type Handler struct {
 	store     *repository.Store
 	inventory service.Inventory
 	identity  *auth.Handler
+	// shelvesReady: the default shelves have been created in this database.
+	shelvesReady atomic.Bool
 }
 
 func New(cfg config.Config, store *repository.Store, inventory service.Inventory, identity *auth.Handler) *Handler {

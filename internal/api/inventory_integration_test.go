@@ -26,7 +26,8 @@ func TestInventoryLifecycle(t *testing.T) {
 		t.Skip("set INTEGRATION_MONGO_URI to run MongoDB integration test")
 	}
 	ctx := context.Background()
-	cfg := config.Config{Host: "127.0.0.1", Port: "0", Version: "v1", MongoURI: uri, Database: "emmac_inventory_test_" + strings.ReplaceAll(time.Now().Format("150405.000000"), ".", ""), JWTSecret: strings.Repeat("s", 32), AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour, BcryptCost: 4, CORSOrigins: map[string]bool{}, APIKeys: map[string]bool{}}
+	// No Redis: rate limits would otherwise share counters with other runs.
+	cfg := config.Config{Host: "127.0.0.1", Port: "0", Version: "v1", MongoURI: uri, RedisURL: "redis://127.0.0.1:1", Database: "emmac_inventory_test_" + strings.ReplaceAll(time.Now().Format("150405.000000"), ".", ""), JWTSecret: strings.Repeat("s", 32), AccessTTL: 15 * time.Minute, RefreshTTL: time.Hour, BcryptCost: 4, CORSOrigins: map[string]bool{}, APIKeys: map[string]bool{}}
 	a, err := New(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

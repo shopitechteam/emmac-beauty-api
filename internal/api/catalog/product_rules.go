@@ -175,8 +175,26 @@ func (a *Handler) prepareProduct(c *gin.Context, row bson.M) error {
 				return errors.New("variant needs SKU, whole-shilling price, and nonnegative stock")
 			}
 			v["sku"] = strings.ToUpper(strings.TrimSpace(stringValue(v["sku"])))
-			if compare, ok := v["compareAtPrice"]; ok && number(compare) <= number(v["price"]) {
+			if compare, ok := v["compareAtPrice"]; ok && compare != nil && number(compare) <= number(v["price"]) {
 				return errors.New("compareAtPrice must exceed price")
+			}
+			// The buying price; 0 or left out means not recorded yet.
+			if cost, ok := v["costPrice"]; ok && cost != nil {
+				switch cost.(type) {
+				case float64, int, int32, int64:
+				default:
+					return errors.New("costPrice must be a whole number of shillings, 0 or more")
+				}
+				if number(cost) < 0 || number(cost) != math.Trunc(number(cost)) {
+					return errors.New("costPrice must be a whole number of shillings, 0 or more")
+				}
+			}
+			if code, ok := v["barcode"]; ok && code != nil {
+				s, isString := code.(string)
+				if !isString || len(strings.TrimSpace(s)) > 64 {
+					return errors.New("barcode must be text of at most 64 characters")
+				}
+				v["barcode"] = strings.TrimSpace(s)
 			}
 			for _, field := range []string{"saleStartsAt", "saleEndsAt"} {
 				if value, ok := v[field].(string); ok && value != "" {
@@ -211,4 +229,41 @@ func (a *Handler) prepareProduct(c *gin.Context, row bson.M) error {
 		}
 	}
 	return nil
+}
+
+// keepUnsentFields makes a product save a merge, not a replacement: a field an
+// existing variant has stored but the client did not send keeps its stored
+// value. Without it, an editor that resends variants to change a price would
+// drop their photos, video and sale window. Sending a field as null clears it.
+func keepUnsentFields(stored []bson.M, raw []any) {
+	byID := map[bson.ObjectID]bson.M{}
+	for _, v := range stored {
+		if id, ok := v["_id"].(bson.ObjectID); ok {
+			byID[id] = v
+		}
+	}
+	for _, item := range raw {
+		v, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := v["_id"].(bson.ObjectID)
+		if previous, found := byID[id]; found {
+			for key, value := range previous {
+				if _, sent := v[key]; !sent {
+					v[key] = value
+				}
+			}
+		}
+		for key, value := range v {
+			if value == nil {
+				delete(v, key)
+			}
+		}
+		// A kept compare-at price that no longer exceeds a raised price would
+		// advertise a negative discount.
+		if compare, ok := v["compareAtPrice"]; ok && number(compare) <= number(v["price"]) {
+			delete(v, "compareAtPrice")
+		}
+	}
 }

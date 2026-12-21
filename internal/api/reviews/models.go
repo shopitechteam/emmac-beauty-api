@@ -37,6 +37,7 @@ type review struct {
 	Replies          []reply         `bson:"replies"`
 	ReplyCount       int             `bson:"replyCount"`
 	IsEdited         bool            `bson:"isEdited"`
+	ModerationNote   string          `bson:"moderationNote,omitempty"`
 	CreatedAt        time.Time       `bson:"createdAt"`
 	UpdatedAt        time.Time       `bson:"updatedAt"`
 }
@@ -78,7 +79,12 @@ func (a *Handler) publicReview(r review, users map[bson.ObjectID]domain.User, cu
 	}
 	replies := make([]gin.H, 0, len(r.Replies))
 	for _, item := range r.Replies {
-		replies = append(replies, gin.H{"id": item.ID.Hex(), "userId": item.User.Hex(), "userType": item.AuthorType, "comment": item.Comment, "likeCount": item.LikeCount, "createdAt": item.CreatedAt, "user": author(users[item.User])})
+		who := author(users[item.User])
+		if item.AuthorType == "seller" {
+			// Staff answer as the shop, not under their own names.
+			who = gin.H{"id": "", "name": "Emmac Beauty", "familyName": "", "picture": ""}
+		}
+		replies = append(replies, gin.H{"id": item.ID.Hex(), "userId": item.User.Hex(), "userType": item.AuthorType, "comment": item.Comment, "likes": item.LikeCount, "likeCount": item.LikeCount, "isEdited": false, "userHasLiked": false, "createdAt": item.CreatedAt, "user": who})
 	}
 	return gin.H{"id": r.ID.Hex(), "productId": r.Product.Hex(), "userId": r.User.Hex(), "rating": r.Rating, "comment": r.Comment, "verifiedPurchase": r.VerifiedPurchase, "isFeatured": r.IsFeatured, "images": images, "videos": videos, "hasMedia": len(images)+len(videos) > 0, "likes": r.LikeCount, "dislikes": r.DislikeCount, "likeCount": r.LikeCount, "dislikeCount": r.DislikeCount, "helpfulScore": r.HelpfulScore, "userHasLiked": current != bson.NilObjectID && containsID(r.Likes, current), "userHasDisliked": current != bson.NilObjectID && containsID(r.Dislikes, current), "replies": replies, "replyCount": len(replies), "isEdited": r.IsEdited, "status": r.Status, "createdAt": r.CreatedAt, "updatedAt": r.UpdatedAt, "user": author(u)}
 }

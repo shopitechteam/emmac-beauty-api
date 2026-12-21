@@ -12,6 +12,7 @@ import (
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/auth"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/cart"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/catalog"
+	"github.com/emmac-bebox/emmac-bebox-api/internal/api/content"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/httpx"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/orders"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/reviews"
@@ -31,6 +32,7 @@ type App struct {
 	cart     *cart.Handler
 	orders   *orders.Handler
 	reviews  *reviews.Handler
+	content  *content.Handler
 	redis    *redis.Client
 	started  time.Time
 }
@@ -79,6 +81,7 @@ func (a *App) initFeatures() {
 	a.cart = cart.New(a.cfg, a.store, a.identity)
 	a.orders = orders.New(a.cfg, a.store, inventory, metrics, service.NewDaraja(a.cfg.Mpesa, nil), a.identity, a.cart)
 	a.reviews = reviews.New(a.cfg, a.store, a.identity)
+	a.content = content.New(a.cfg, a.store, a.identity)
 }
 
 func (a *App) ReconcilePendingRestocks(ctx context.Context) error {
@@ -139,7 +142,7 @@ func (a *App) middleware(c *gin.Context) {
 	}
 	if c.Request.Method == http.MethodOptions {
 		c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Cart-Token, X-API-Key, Idempotency-Key")
-		c.Header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		c.Status(204)
 		c.Abort()
 		return
@@ -193,10 +196,12 @@ func (a *App) Router() *gin.Engine {
 	v.GET("/health", func(c *gin.Context) { success(c, 200, gin.H{"status": "ok"}) })
 	v.GET("/health/ready", a.ready)
 	a.identity.Register(v, a.rateLimit)
+	a.identity.RegisterAdmin(v)
 	a.catalog.Register(v)
 	a.cart.Register(v)
 	a.orders.Register(v, a.rateLimit)
 	a.reviews.Register(v, a.rateLimit)
+	a.content.Register(v, a.rateLimit)
 	uploads.New(a.cfg).Register(v, a.identity, a.rateLimit)
 	r.NoRoute(func(c *gin.Context) { notFound(c, "Route") })
 	return r

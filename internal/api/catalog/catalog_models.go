@@ -1,8 +1,11 @@
 package catalog
 
 import (
+	"context"
+
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"math"
 	"time"
 
@@ -11,20 +14,23 @@ import (
 )
 
 type Variant struct {
-	ID                bson.ObjectID `bson:"_id"`
-	SKU               string        `bson:"sku"`
-	Attributes        []bson.M      `bson:"attributes"`
-	Price             int           `bson:"price"`
-	CompareAtPrice    int           `bson:"compareAtPrice"`
-	Stock             int           `bson:"stock"`    // available to sell
-	Reserved          int           `bson:"reserved"` // in orders placed but not yet shipped
-	LowStockThreshold int           `bson:"lowStockThreshold"`
-	IsOnRequest       bool          `bson:"isOnRequest"`
-	ImageKeys         []string      `bson:"imageKeys"`
-	VideoKey          string        `bson:"videoKey"`
-	VideoPosterKey    string        `bson:"videoPosterKey"`
-	WeightGrams       int           `bson:"weightGrams"`
-	IsActive          bool          `bson:"isActive"`
+	ID             bson.ObjectID `bson:"_id"`
+	SKU            string        `bson:"sku"`
+	Attributes     []bson.M      `bson:"attributes"`
+	Price          int           `bson:"price"` // the selling price (RRP): fixed online, the starting point in the shop
+	CompareAtPrice int           `bson:"compareAtPrice"`
+	// CostPrice is what the shop paid per unit; 0 means not recorded. Staff only.
+	CostPrice         int      `bson:"costPrice"`
+	Barcode           string   `bson:"barcode"`
+	Stock             int      `bson:"stock"`    // available to sell
+	Reserved          int      `bson:"reserved"` // in orders placed but not yet shipped
+	LowStockThreshold int      `bson:"lowStockThreshold"`
+	IsOnRequest       bool     `bson:"isOnRequest"`
+	ImageKeys         []string `bson:"imageKeys"`
+	VideoKey          string   `bson:"videoKey"`
+	VideoPosterKey    string   `bson:"videoPosterKey"`
+	WeightGrams       int      `bson:"weightGrams"`
+	IsActive          bool     `bson:"isActive"`
 }
 type Product struct {
 	ID                 bson.ObjectID `bson:"_id"`
@@ -100,9 +106,50 @@ func (a *Handler) adminProduct(p Product) gin.H {
 	for i, v := range out["variants"].([]gin.H) {
 		v["reserved"] = p.Variants[i].Reserved
 		v["onHand"] = p.Variants[i].Stock + p.Variants[i].Reserved
+		// Editors send storage keys back, never URLs.
+		v["imageKeys"] = httpx.NonNil(p.Variants[i].ImageKeys)
+		v["videoKey"], v["videoPosterKey"] = p.Variants[i].VideoKey, p.Variants[i].VideoPosterKey
+		v["lowStockThreshold"] = p.Variants[i].LowStockThreshold
+		v["costPrice"], v["barcode"] = p.Variants[i].CostPrice, p.Variants[i].Barcode
 	}
 	return out
 }
+
+// nameCategories adds each product's category name and slug to its admin
+// output (outs[i] belongs to ps[i]), from one read of the categories. A
+// product whose category was deleted keeps just the id.
+func (a *Handler) nameCategories(ctx context.Context, outs []gin.H, ps []Product) error {
+	ids := bson.A{}
+	for _, p := range ps {
+		ids = append(ids, p.Category)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	cur, err := a.collection("categories").Find(ctx, bson.M{"_id": bson.M{"$in": ids}}, options.Find().SetProjection(bson.M{"name": 1, "slug": 1}))
+	if err != nil {
+		return err
+	}
+	var rows []struct {
+		ID   bson.ObjectID `bson:"_id"`
+		Name string        `bson:"name"`
+		Slug string        `bson:"slug"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return err
+	}
+	byID := map[bson.ObjectID]gin.H{}
+	for _, r := range rows {
+		byID[r.ID] = gin.H{"id": r.ID.Hex(), "name": r.Name, "slug": r.Slug}
+	}
+	for i, p := range ps {
+		if category, ok := byID[p.Category]; ok {
+			outs[i]["category"] = category
+		}
+	}
+	return nil
+}
+
 func (a *Handler) publicProduct(p Product) gin.H {
 	variants := []gin.H{}
 	hero := ""

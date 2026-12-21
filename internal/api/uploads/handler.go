@@ -11,7 +11,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-var uploadFolders = map[string]bool{"categories": true, "products": true, "brands": true}
+var uploadFolders = map[string]bool{"categories": true, "products": true, "brands": true, "banners": true}
 
 type Handler struct{ cfg config.Config }
 

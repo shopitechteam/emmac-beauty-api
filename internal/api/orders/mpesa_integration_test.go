@@ -54,7 +54,8 @@ func TestMPesaOrderFlow(t *testing.T) {
 	defer provider.Close()
 	callbackToken := strings.Repeat("x", 40)
 	mpesa := config.MpesaConfig{BaseURL: provider.URL, ConsumerKey: "key", ConsumerSecret: "secret", Shortcode: "174379", Passkey: "passkey", PartyB: "174379", TransactionType: "CustomerPayBillOnline", CallbackURL: "https://example.test/api/v1/payments/stk/" + callbackToken, CallbackToken: callbackToken}
-	cfg := config.Config{Version: "v1", MongoURI: uri, Database: "emmac_mpesa_test_" + time.Now().Format("150405000000"), JWTSecret: strings.Repeat("s", 32), AccessTTL: time.Hour, RefreshTTL: time.Hour, BcryptCost: 4, Mpesa: mpesa}
+	// No Redis: rate limits would otherwise share counters with other runs.
+	cfg := config.Config{Version: "v1", MongoURI: uri, RedisURL: "redis://127.0.0.1:1", Database: "emmac_mpesa_test_" + time.Now().Format("150405000000"), JWTSecret: strings.Repeat("s", 32), AccessTTL: time.Hour, RefreshTTL: time.Hour, BcryptCost: 4, Mpesa: mpesa}
 	a, err := api.New(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)

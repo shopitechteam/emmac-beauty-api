@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"context"
 	"errors"
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -115,8 +116,43 @@ func (a *Handler) listSimple(name string, admin bool) gin.HandlerFunc {
 			internal(c, err)
 			return
 		}
+		if name == "brands" && admin {
+			counts, err := a.liveProductsByBrand(c.Request.Context())
+			if err != nil {
+				internal(c, err)
+				return
+			}
+			for _, item := range items {
+				item["productCount"] = counts[stringValue(item["slug"])]
+			}
+		}
 		success(c, http.StatusOK, items)
 	}
+}
+
+// liveProductsByBrand counts the active products carrying each brand slug, so
+// the admin can see which brands are safe to retire.
+func (a *Handler) liveProductsByBrand(ctx context.Context) (map[string]int, error) {
+	cur, err := a.collection("products").Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: bson.M{"status": "active"}}},
+		{{Key: "$group", Value: bson.M{"_id": "$brandSlug", "n": bson.M{"$sum": 1}}}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+	counts := map[string]int{}
+	for cur.Next(ctx) {
+		var row struct {
+			ID string `bson:"_id"`
+			N  int    `bson:"n"`
+		}
+		if err = cur.Decode(&row); err != nil {
+			return nil, err
+		}
+		counts[row.ID] = row.N
+	}
+	return counts, cur.Err()
 }
 func (a *Handler) getSimpleBySlug(name string, admin bool) gin.HandlerFunc {
 	return func(c *gin.Context) {

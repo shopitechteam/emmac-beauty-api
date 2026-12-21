@@ -32,5 +32,10 @@ func (a *Handler) Register(v *gin.RouterGroup, rateLimit func(string, int64, tim
 	g.POST("/:id/dislike", a.identity.Require(), rateLimit("review-react", 60, time.Minute), a.vote(false))
 	admin := v.Group("/admin/reviews", a.identity.Require(), a.identity.AdminOnly())
 	admin.GET("", a.listAdmin)
+	admin.GET("/counts", a.counts)
+	admin.PATCH("/bulk", a.bulkModerate)
 	admin.PATCH("/:id/status", a.moderate)
+	admin.PATCH("/:id/feature", a.feature)
+	admin.POST("/:id/replies", a.reply)
+	admin.DELETE("/:id", a.remove)
 }

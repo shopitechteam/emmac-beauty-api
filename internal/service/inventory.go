@@ -122,6 +122,39 @@ func (s Inventory) settle(ctx context.Context, step string, orderID bson.ObjectI
 	return err
 }
 
+// Restock puts returned units back on sale. Each line is keyed by its return,
+// so replaying a return adds its units once; a line whose product or variant
+// was deleted is skipped.
+func (s Inventory) Restock(ctx context.Context, orderID, returnID bson.ObjectID, lines []StockLine, reason string) error {
+	err := s.repo.Transaction(ctx, func(ctx context.Context) error {
+		key := func(line StockLine) string { return "return:" + returnID.Hex() + ":" + line.ID.Hex() }
+		keys := []string{}
+		for _, line := range lines {
+			keys = append(keys, key(line))
+		}
+		done, err := s.repo.RecordedKeys(ctx, keys)
+		if err != nil {
+			return err
+		}
+		for _, line := range lines {
+			if done[key(line)] || line.Quantity <= 0 {
+				continue
+			}
+			m := repository.Movement{Key: key(line), Type: "return", Product: line.ProductID, Variant: line.VariantID, Available: line.Quantity, Order: orderID, OrderLine: line.ID, Reason: reason}
+			if err := s.repo.Move(ctx, &m); errors.Is(err, ErrMissingVariant) {
+				slog.Warn("returned stock not restocked: product or variant was deleted", "product", line.ProductID.Hex(), "variant", line.VariantID.Hex())
+			} else if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil {
+		s.refresh(ctx, lines)
+	}
+	return err
+}
+
 // Adjust changes what is on the shelf: a delivery received, a damaged or
 // miscounted unit. key makes a resubmitted adjustment apply once.
 func (s Inventory) Adjust(ctx context.Context, key string, productID, variantID bson.ObjectID, delta int, reason string, by bson.ObjectID) (repository.Movement, error) {

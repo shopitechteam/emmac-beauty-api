@@ -23,6 +23,24 @@ func (a *Handler) listOrders(admin bool) gin.HandlerFunc {
 			if s := c.Query("paymentStatus"); s != "" {
 				filter["payment.status"] = s
 			}
+			if s := c.Query("paymentMethod"); s != "" {
+				filter["payment.method"] = s
+			}
+			if c.Query("refundDue") == "true" {
+				filter["refundDue"] = bson.M{"$gt": 0}
+			}
+			switch c.Query("fulfilment") {
+			case "pickup":
+				filter["delivery.isPickup"] = true
+			case "delivery":
+				filter["delivery.isPickup"] = bson.M{"$ne": true}
+			}
+			switch c.Query("channel") {
+			case channelShop:
+				filter["channel"] = channelShop
+			case "online":
+				filter["channel"] = bson.M{"$ne": channelShop}
+			}
 			if q := strings.TrimSpace(c.Query("q")); q != "" {
 				term := bson.M{"$regex": regexp.QuoteMeta(q), "$options": "i"}
 				filter["$or"] = bson.A{
@@ -30,6 +48,8 @@ func (a *Handler) listOrders(admin bool) gin.HandlerFunc {
 					bson.M{"delivery.address.firstName": term},
 					bson.M{"delivery.address.lastName": term},
 					bson.M{"delivery.address.phone": term},
+					bson.M{"email": term},
+					bson.M{"payment.receipt": term},
 				}
 			}
 		}
@@ -52,7 +72,11 @@ func (a *Handler) listOrders(admin bool) gin.HandlerFunc {
 				internal(c, err)
 				return
 			}
-			items = append(items, o.card())
+			if admin {
+				items = append(items, o.adminCard())
+			} else {
+				items = append(items, o.card())
+			}
 		}
 		if err = cur.Err(); err != nil {
 			internal(c, err)
