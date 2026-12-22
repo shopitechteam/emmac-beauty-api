@@ -89,7 +89,7 @@ func (a *Handler) createSale(c *gin.Context) {
 		internal(c, err)
 		return
 	} else if found {
-		success(c, http.StatusOK, existing.admin())
+		success(c, http.StatusOK, a.staffView(c, existing))
 		return
 	}
 	var in saleInput
@@ -308,7 +308,7 @@ func (a *Handler) createSale(c *gin.Context) {
 		release()
 		if mongo.IsDuplicateKeyError(err) {
 			if existing, found, lookupErr := a.previousSale(saleCtx, key); lookupErr == nil && found {
-				success(c, http.StatusOK, existing.admin())
+				success(c, http.StatusOK, a.staffView(c, existing))
 				return
 			}
 		}
@@ -326,7 +326,7 @@ func (a *Handler) createSale(c *gin.Context) {
 		internal(c, err)
 		return
 	}
-	success(c, http.StatusCreated, o.admin())
+	success(c, http.StatusCreated, a.staffView(c, o))
 }
 
 // checkPayment asks M-Pesa about a pending prompt now, rather than waiting for
@@ -347,7 +347,7 @@ func (a *Handler) checkPayment(c *gin.Context) {
 		return
 	}
 	if o.Payment.Method != "mpesa" || o.Payment.ProviderRef == "" || !autoSettles(o.Payment) {
-		success(c, http.StatusOK, o.admin())
+		success(c, http.StatusOK, a.staffView(c, o))
 		return
 	}
 	result, err := a.daraja.Query(c.Request.Context(), o.Payment.ProviderRef)
@@ -364,7 +364,7 @@ func (a *Handler) checkPayment(c *gin.Context) {
 		internal(c, err)
 		return
 	}
-	success(c, http.StatusOK, o.admin())
+	success(c, http.StatusOK, a.staffView(c, o))
 }
 
 // receipt is the customer's copy of a shop sale, opened from the link sent by
@@ -403,11 +403,13 @@ func (a *Handler) receipt(c *gin.Context) {
 }
 
 // salesSummary is the record book: what was sold over a range of days, by
-// channel and by how it was paid, with discounts given and profit made.
+// channel and by how it was paid, with discounts given and profit made, over
+// time, by product and by department.
 //
 // A sale counts on the day it was paid. Units that came back are left out, so
 // are their costs; a cancelled sale is not a sale. Profit is over lines with a
 // buying price; lines without one are counted so staff can fill them in.
+// Ranges up to 62 days are broken down by day, longer ones by month.
 func (a *Handler) salesSummary(c *gin.Context) {
 	today := time.Now().In(nairobi).Format("2006-01-02")
 	from, errFrom := time.ParseInLocation("2006-01-02", c.DefaultQuery("from", today), nairobi)
@@ -421,6 +423,7 @@ func (a *Handler) salesSummary(c *gin.Context) {
 		bad(c, "channel must be all, shop or online")
 		return
 	}
+	ctx := c.Request.Context()
 	filter := bson.M{"payment.status": "paid", "status": bson.M{"$ne": "cancelled"}, "payment.paidAt": bson.M{"$gte": from.UTC(), "$lt": to.AddDate(0, 0, 1).UTC()}}
 	switch channel {
 	case channelShop:
@@ -428,46 +431,39 @@ func (a *Handler) salesSummary(c *gin.Context) {
 	case "online":
 		filter["channel"] = bson.M{"$ne": channelShop}
 	}
-	cur, err := a.collection("orders").Find(c.Request.Context(), filter, options.Find().SetSort(bson.D{{Key: "payment.paidAt", Value: -1}}).SetLimit(5000))
+	cur, err := a.collection("orders").Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "payment.paidAt", Value: -1}}).SetLimit(5000))
 	if err != nil {
 		internal(c, err)
 		return
 	}
 	var orders []Order
-	if err := cur.All(c.Request.Context(), &orders); err != nil {
+	if err := cur.All(ctx, &orders); err != nil {
 		internal(c, err)
 		return
 	}
 
-	type tally struct {
-		Orders     int `json:"orders"`
-		Units      int `json:"units"`
-		Sales      int `json:"sales"`      // goods sold, at the prices paid
-		AtRRP      int `json:"atRrp"`      // the same goods at their RRP
-		Discount   int `json:"discount"`   // given below RRP
-		Delivery   int `json:"delivery"`   // delivery fees charged
-		Received   int `json:"received"`   // money kept: paid less refunded
-		Cost       int `json:"cost"`       // buying price of the goods with one
-		Profit     int `json:"profit"`     // sales less cost, over goods with a buying price
-		Uncosted   int `json:"uncosted"`   // units sold without a buying price
-		CostedSale int `json:"costedSale"` // sales over goods with a buying price
+	// Buckets: every day (or month) of the range, so a quiet one shows as zero.
+	monthly := to.Sub(from) > 62*24*time.Hour
+	bucketOf := func(t time.Time) string {
+		if monthly {
+			return t.In(nairobi).Format("2006-01")
+		}
+		return t.In(nairobi).Format("2006-01-02")
 	}
-	add := func(t *tally, o tally) {
-		t.Orders += o.Orders
-		t.Units += o.Units
-		t.Sales += o.Sales
-		t.AtRRP += o.AtRRP
-		t.Discount += o.Discount
-		t.Delivery += o.Delivery
-		t.Received += o.Received
-		t.Cost += o.Cost
-		t.Profit += o.Profit
-		t.Uncosted += o.Uncosted
-		t.CostedSale += o.CostedSale
+	buckets := []string{}
+	for d := from; !d.After(to); d = d.AddDate(0, 0, 1) {
+		if b := bucketOf(d); len(buckets) == 0 || buckets[len(buckets)-1] != b {
+			buckets = append(buckets, b)
+		}
 	}
-	total := tally{}
-	byChannel := map[string]*tally{channelShop: {}, "online": {}}
-	byMethod := map[string]*tally{"cash": {}, "mpesa": {}, "cod": {}}
+	byBucket := map[string]*salesTally{}
+	for _, b := range buckets {
+		byBucket[b] = &salesTally{}
+	}
+
+	total := salesTally{}
+	byChannel := map[string]*salesTally{channelShop: {}, "online": {}}
+	byMethod := map[string]*salesTally{"cash": {}, "mpesa": {}, "cod": {}}
 	type missing struct {
 		ProductID string `json:"productId"`
 		SKU       string `json:"sku"`
@@ -475,51 +471,48 @@ func (a *Handler) salesSummary(c *gin.Context) {
 		Units     int    `json:"units"`
 	}
 	noCost := map[string]*missing{}
+	type productRow struct {
+		ProductID string `json:"productId"`
+		Name      string `json:"name"`
+		Brand     string `json:"brand"`
+		ImageURL  string `json:"imageUrl"`
+		salesTally
+	}
+	byProduct := map[bson.ObjectID]*productRow{}
 	sales := []gin.H{}
 	for _, o := range orders {
-		returned := map[bson.ObjectID]int{}
-		for _, r := range o.Returns {
-			for _, l := range r.Lines {
-				returned[l.Item] += l.Quantity
-			}
-		}
-		t := tally{Orders: 1, Received: o.Totals.Total - o.Payment.RefundedTotal}
-		if o.Status != "returned" {
-			t.Delivery = o.Totals.DeliveryFee
-		}
-		for _, i := range o.Items {
-			kept := i.Quantity - returned[i.ID]
-			if kept <= 0 {
-				continue
-			}
-			list := i.ListPrice
-			if list == 0 {
-				list = i.UnitPrice
-			}
-			t.Units += kept
-			t.Sales += i.UnitPrice * kept
-			t.AtRRP += list * kept
-			if list > i.UnitPrice {
-				t.Discount += (list - i.UnitPrice) * kept
-			}
-			if i.UnitCost > 0 {
-				t.Cost += i.UnitCost * kept
-				t.CostedSale += i.UnitPrice * kept
-			} else {
-				t.Uncosted += kept
-				m := noCost[i.Variant.Hex()]
-				if m == nil {
-					m = &missing{ProductID: i.Product.Hex(), SKU: i.SKU, Name: i.Name}
-					noCost[i.Variant.Hex()] = m
-				}
-				m.Units += kept
-			}
-		}
-		t.Profit = t.CostedSale - t.Cost
-		add(&total, t)
-		add(byChannel[o.channel()], t)
+		t := o.tally()
+		total.add(t)
+		byChannel[o.channel()].add(t)
 		if m := byMethod[o.Payment.Method]; m != nil {
-			add(m, t)
+			m.add(t)
+		}
+		if o.Payment.PaidAt != nil {
+			if b := byBucket[bucketOf(*o.Payment.PaidAt)]; b != nil {
+				b.add(t)
+			}
+		}
+		counted := map[bson.ObjectID]bool{}
+		for _, l := range o.keptLines() {
+			lt := lineTally(l)
+			p := byProduct[l.item.Product]
+			if p == nil {
+				p = &productRow{ProductID: l.item.Product.Hex(), Name: l.item.Name, Brand: l.item.Brand, ImageURL: l.item.ImageURL}
+				byProduct[l.item.Product] = p
+			}
+			if !counted[l.item.Product] {
+				counted[l.item.Product] = true
+				lt.Orders = 1
+			}
+			p.add(lt)
+			if lt.Uncosted > 0 {
+				m := noCost[l.item.Variant.Hex()]
+				if m == nil {
+					m = &missing{ProductID: l.item.Product.Hex(), SKU: l.item.SKU, Name: l.item.Name}
+					noCost[l.item.Variant.Hex()] = m
+				}
+				m.Units += lt.Uncosted
+			}
 		}
 		if len(sales) < 300 {
 			seller := ""
@@ -541,9 +534,92 @@ func (a *Handler) salesSummary(c *gin.Context) {
 	if len(missingCost) > 20 {
 		missingCost = missingCost[:20]
 	}
+
+	series := make([]gin.H, 0, len(buckets))
+	for _, b := range buckets {
+		t := byBucket[b]
+		series = append(series, gin.H{"date": b, "orders": t.Orders, "units": t.Units, "sales": t.Sales, "received": t.Received, "cost": t.Cost, "profit": t.Profit, "costedSale": t.CostedSale, "uncosted": t.Uncosted})
+	}
+
+	// Products, most profitable first; ones with no buying price sort by sales
+	// after them, so the list is useful before every cost is filled in.
+	products := make([]productRow, 0, len(byProduct))
+	ids := make([]bson.ObjectID, 0, len(byProduct))
+	for id, p := range byProduct {
+		products = append(products, *p)
+		ids = append(ids, id)
+	}
+	sort.Slice(products, func(i, j int) bool {
+		pi, pj := products[i], products[j]
+		if (pi.CostedSale > 0) != (pj.CostedSale > 0) {
+			return pi.CostedSale > 0
+		}
+		if pi.Profit != pj.Profit {
+			return pi.Profit > pj.Profit
+		}
+		return pi.Sales > pj.Sales
+	})
+	if len(products) > 10 {
+		products = products[:10]
+	}
+
+	// Departments: each product's top-level category.
+	roots, err := a.topCategories(ctx, ids)
+	if err != nil {
+		internal(c, err)
+		return
+	}
+	type categoryRow struct {
+		Category categoryRef `json:"category"`
+		salesTally
+	}
+	byCategory := map[string]*categoryRow{}
+	for id, p := range byProduct {
+		ref, ok := roots[id]
+		if !ok {
+			ref = categoryRef{Name: "Other"}
+		}
+		row := byCategory[ref.ID]
+		if row == nil {
+			row = &categoryRow{Category: ref}
+			byCategory[ref.ID] = row
+		}
+		row.add(p.salesTally)
+	}
+	categories := make([]categoryRow, 0, len(byCategory))
+	for _, r := range byCategory {
+		r.Orders = 0 // an order can span departments: only units and money add up
+		categories = append(categories, *r)
+	}
+	sort.Slice(categories, func(i, j int) bool {
+		if categories[i].Profit != categories[j].Profit {
+			return categories[i].Profit > categories[j].Profit
+		}
+		return categories[i].Sales > categories[j].Sales
+	})
+
+	granularity := "day"
+	if monthly {
+		granularity = "month"
+	}
+	// Expenses are the shop's, not a channel's, so they are left out when
+	// looking at the shop or online alone.
+	expenses := gin.H{"total": 0, "byCategory": gin.H{}}
+	afterExpenses := total.Profit
+	if channel == "all" {
+		_, spent, err := a.expensesBetween(ctx, from.Format("2006-01-02"), to.Format("2006-01-02"))
+		if err != nil {
+			internal(c, err)
+			return
+		}
+		expenses = gin.H{"total": spent.Total, "byCategory": spent.ByCategory}
+		afterExpenses = total.Profit - spent.Total
+	}
 	success(c, http.StatusOK, gin.H{
 		"from": from.Format("2006-01-02"), "to": to.Format("2006-01-02"), "channel": channel,
 		"total": total, "byChannel": byChannel, "byMethod": byMethod,
+		"expenses": expenses, "profitAfterExpenses": afterExpenses,
+		"granularity": granularity, "series": series, "products": products, "categories": categories,
 		"missingCost": missingCost, "sales": sales, "truncated": len(orders) == 5000,
 	})
 }

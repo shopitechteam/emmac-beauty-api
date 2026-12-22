@@ -1,6 +1,7 @@
 package orders
 
 import (
+	"github.com/emmac-bebox/emmac-bebox-api/internal/api/auth"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/httpx"
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -312,4 +313,18 @@ func (o Order) adminCard() gin.H {
 func stringOf(v any) string {
 	s, _ := v.(string)
 	return s
+}
+
+// staffView is an order as the signed-in staff member may see it: an
+// attendant gets everything but the buying price of each line.
+func (a *Handler) staffView(c *gin.Context, o Order) gin.H {
+	out := o.admin()
+	if !auth.SeesCosts(c) {
+		if items, ok := out["items"].([]gin.H); ok {
+			for _, item := range items {
+				delete(item, "unitCost")
+			}
+		}
+	}
+	return out
 }

@@ -214,3 +214,24 @@ func (s Inventory) Transaction(ctx context.Context, fn func(ctx context.Context)
 func (s Inventory) Record(ctx context.Context, m *repository.Movement) error {
 	return s.repo.Record(ctx, m)
 }
+
+// Move applies one ledger movement; call it inside Transaction. Deliveries
+// and stock counts use it to change many variants in one transaction.
+func (s Inventory) Move(ctx context.Context, m *repository.Movement) error {
+	return s.repo.Move(ctx, m)
+}
+
+// Variants reads a product's stock counts; inside Transaction it reads the
+// transaction's own view.
+func (s Inventory) Variants(ctx context.Context, productID bson.ObjectID) ([]repository.VariantState, error) {
+	return s.repo.Variants(ctx, productID)
+}
+
+// Refresh updates whether each product can be bought, after its stock moved.
+func (s Inventory) Refresh(ctx context.Context, productIDs []bson.ObjectID) {
+	lines := make([]StockLine, 0, len(productIDs))
+	for _, id := range productIDs {
+		lines = append(lines, StockLine{ProductID: id})
+	}
+	s.refresh(ctx, lines)
+}

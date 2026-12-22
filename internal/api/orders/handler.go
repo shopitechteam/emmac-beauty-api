@@ -28,6 +28,7 @@ func New(cfg config.Config, store *repository.Store, inventory service.Inventory
 func (a *Handler) collection(name string) *mongo.Collection { return a.store.Collection(name) }
 func (a *Handler) requireAuth() gin.HandlerFunc             { return a.identity.Require() }
 func (a *Handler) adminOnly() gin.HandlerFunc               { return a.identity.AdminOnly() }
+func (a *Handler) staffOnly() gin.HandlerFunc               { return a.identity.StaffOnly() }
 
 var currentUser = auth.CurrentUser
 var success = httpx.Success

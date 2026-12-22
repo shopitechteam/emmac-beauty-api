@@ -73,6 +73,29 @@ func (a *Handler) AdminOnly() gin.HandlerFunc {
 		c.Next()
 	}
 }
+
+// StaffOnly lets in the owner (admin) and shop attendants: the till, orders,
+// stock and closing the day. Buying prices, profit, expenses, product editing
+// and the website stay behind AdminOnly.
+func (a *Handler) StaffOnly() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !IsStaff(CurrentUser(c).Roles) {
+			httpx.Failure(c, 403, "FORBIDDEN", "Insufficient permissions")
+			return
+		}
+		c.Next()
+	}
+}
+
+// IsStaff says whether roles may sign in to the admin.
+func IsStaff(roles []string) bool {
+	return service.HasRole(roles, "admin") || service.HasRole(roles, "attendant")
+}
+
+// SeesCosts says whether the signed-in user may see buying prices and profit:
+// the owner may, an attendant may not.
+func SeesCosts(c *gin.Context) bool { return service.HasRole(CurrentUser(c).Roles, "admin") }
+
 func CurrentUser(c *gin.Context) domain.User {
 	value, _ := c.Get("user")
 	u, _ := value.(user)

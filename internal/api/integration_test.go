@@ -77,11 +77,11 @@ func TestCommerceFlow(t *testing.T) {
 	if status != 201 {
 		t.Fatalf("cart: %d %v", status, res)
 	}
-	status, res = request("POST", "/api/v1/orders", token, `{"deliveryOptionId":"nairobi-same-day","address":{"firstName":"A","lastName":"B","phone":"0712345678","addressLine":"Road","town":"Kisumu","county":"Kisumu"},"paymentMethod":"cod"}`)
-	if status != 422 {
-		t.Fatalf("Nairobi delivery must reject Kisumu address: %d %v", status, res)
+	status, res = request("POST", "/api/v1/orders", token, `{"deliveryOptionId":"nyahururu","address":{"firstName":"A","lastName":"B","phone":"0712345678","addressLine":"Road","town":"Kisumu","county":"Kisumu"},"paymentMethod":"cod"}`)
+	if status != 422 || !strings.Contains(fmt.Sprint(res), "unavailable for the selected county") {
+		t.Fatalf("Nyahururu delivery must reject a Kisumu address: %d %v", status, res)
 	}
-	status, res = request("POST", "/api/v1/orders", token, `{"deliveryOptionId":"nairobi-same-day","address":{"firstName":"A","lastName":"B","phone":"0712345678","addressLine":"Road","town":"Nairobi","county":"Nairobi"},"paymentMethod":"cod"}`)
+	status, res = request("POST", "/api/v1/orders", token, `{"deliveryOptionId":"nyahururu","address":{"firstName":"A","lastName":"B","phone":"0712345678","addressLine":"Road","town":"Nyahururu","county":"Laikipia"},"paymentMethod":"cod"}`)
 	if status != 422 || !strings.Contains(fmt.Sprint(res), "only for orders you pick up") {
 		t.Fatalf("pay at the shop must be refused for delivered orders: %d %v", status, res)
 	}

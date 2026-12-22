@@ -1,6 +1,7 @@
 package orders
 
 import (
+	"github.com/emmac-bebox/emmac-bebox-api/internal/api/auth"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -18,7 +19,7 @@ var nairobi = func() *time.Location {
 }()
 
 // adminSummary is the dashboard's commerce panel: what needs doing now, and
-// what has been sold. Revenue counts money received and kept (paid orders, by
+// what has been sold and made. Revenue counts money received and kept (paid orders, by
 // when they were paid, less refunds); order counts exclude cancelled orders.
 func (a *Handler) adminSummary(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -150,11 +151,61 @@ func (a *Handler) adminSummary(c *gin.Context) {
 		}
 	}
 
+	// Profit per day, worked out the same way as the Sales record book (see
+	// profit.go): paid, not cancelled, goods kept, over lines with a buying price.
+	profitCur, err := a.collection("orders").Find(ctx, bson.M{"payment.status": "paid", "status": bson.M{"$ne": "cancelled"}, "payment.paidAt": bson.M{"$gte": chartFrom}},
+		options.Find().SetProjection(bson.M{"items": 1, "returns": 1, "status": 1, "totals": 1, "payment": 1}))
+	if err != nil {
+		internal(c, err)
+		return
+	}
+	var paid []Order
+	if err = profitCur.All(ctx, &paid); err != nil {
+		internal(c, err)
+		return
+	}
+	dayProfit := map[string]*salesTally{}
+	profit := map[string]*salesTally{"today": {}, "week": {}, "month": {}}
+	for _, o := range paid {
+		if o.Payment.PaidAt == nil {
+			continue
+		}
+		t := o.tally()
+		at := *o.Payment.PaidAt
+		d := at.In(nairobi).Format("2006-01-02")
+		if dayProfit[d] == nil {
+			dayProfit[d] = &salesTally{}
+		}
+		dayProfit[d].add(t)
+		for name, since := range map[string]time.Time{"today": today, "week": week, "month": month} {
+			if !at.Before(since) {
+				profit[name].add(t)
+			}
+		}
+	}
+	profitOut := gin.H{}
+	for name, t := range profit {
+		profitOut[name] = gin.H{"profit": t.Profit, "costedSale": t.CostedSale, "cost": t.Cost, "uncosted": t.Uncosted}
+	}
+
 	// Every day appears, oldest first, so a quiet day shows as zero, not a gap.
 	daily := make([]gin.H, 0, chartDays)
 	for i := chartDays - 1; i >= 0; i-- {
 		d := now.AddDate(0, 0, -i).Format("2006-01-02")
-		daily = append(daily, gin.H{"date": d, "revenue": dayRevenue[d], "orders": dayOrders[d]})
+		p := dayProfit[d]
+		if p == nil {
+			p = &salesTally{}
+		}
+		day := gin.H{"date": d, "revenue": dayRevenue[d], "orders": dayOrders[d], "profit": p.Profit, "costedSale": p.CostedSale, "uncosted": p.Uncosted}
+		if !auth.SeesCosts(c) {
+			delete(day, "profit")
+			delete(day, "costedSale")
+			delete(day, "uncosted")
+		}
+		daily = append(daily, day)
+	}
+	if !auth.SeesCosts(c) {
+		profitOut = nil
 	}
 
 	recentCur, err := a.collection("orders").Find(ctx, bson.M{}, options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}}).SetLimit(6))
@@ -175,6 +226,7 @@ func (a *Handler) adminSummary(c *gin.Context) {
 		"statusCounts": statuses,
 		"needsAction":  gin.H{"toProcess": statuses["pending"].(int) + statuses["processing"].(int), "paymentReview": review, "refundsDue": refunds, "refundDueAmount": refundAmount},
 		"revenue":      revenue,
+		"profit":       profitOut,
 		"orders":       orders,
 		"topProducts":  top,
 		"daily":        daily,

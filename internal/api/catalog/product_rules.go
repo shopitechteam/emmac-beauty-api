@@ -166,10 +166,31 @@ func (a *Handler) prepareProduct(c *gin.Context, row bson.M) error {
 		if !ok || len(variants) == 0 {
 			return errors.New("at least one variant is required")
 		}
+		autoCodes := 0
+		for _, item := range variants {
+			if v, ok := item.(map[string]any); ok && stringValue(v["barcode"]) == "auto" {
+				autoCodes++
+			}
+		}
+		var codes []string
+		if autoCodes > 0 {
+			var err error
+			if codes, err = a.nextShopBarcodes(c.Request.Context(), autoCodes); err != nil {
+				return err
+			}
+		}
 		for _, item := range variants {
 			v, ok := item.(map[string]any)
 			if !ok {
 				return errors.New("invalid variant")
+			}
+			// Quick add leaves the SKU to the system, and asks for a shop
+			// barcode with "auto".
+			if strings.TrimSpace(stringValue(v["sku"])) == "" {
+				v["sku"] = autoSKU(stringValue(row["name"]))
+			}
+			if stringValue(v["barcode"]) == "auto" {
+				v["barcode"], codes = codes[0], codes[1:]
 			}
 			if stringValue(v["sku"]) == "" || v["price"] == nil || number(v["price"]) < 0 || number(v["price"]) != math.Trunc(number(v["price"])) || number(v["stock"]) < 0 {
 				return errors.New("variant needs SKU, whole-shilling price, and nonnegative stock")
@@ -266,4 +287,23 @@ func keepUnsentFields(stored []bson.M, raw []any) {
 			delete(v, "compareAtPrice")
 		}
 	}
+}
+
+// autoSKU makes a SKU from the product name's initials and a random tail,
+// e.g. "SBB-4F9C2A" for Shea Beard Balm.
+func autoSKU(name string) string {
+	initials := ""
+	for _, word := range strings.Fields(name) {
+		r := []rune(strings.ToUpper(word))[0]
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			initials += string(r)
+		}
+		if len(initials) == 4 {
+			break
+		}
+	}
+	if initials == "" {
+		initials = "EM"
+	}
+	return initials + "-" + strings.ToUpper(bson.NewObjectID().Hex()[18:])
 }

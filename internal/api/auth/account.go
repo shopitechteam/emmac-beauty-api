@@ -92,7 +92,7 @@ func (a *Handler) login(admin bool) gin.HandlerFunc {
 			httpx.Internal(c, err)
 			return
 		}
-		if u.Status != "active" || !a.auth.CheckPassword(u.PasswordHash, in.Password) || admin && !service.HasRole(u.Roles, "admin") {
+		if u.Status != "active" || !a.auth.CheckPassword(u.PasswordHash, in.Password) || admin && !IsStaff(u.Roles) {
 			httpx.Failure(c, 401, "UNAUTHORIZED", "Invalid email or password")
 			return
 		}

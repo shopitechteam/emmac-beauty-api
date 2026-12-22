@@ -275,6 +275,43 @@ func TestShopTill(t *testing.T) {
 	if data(res)["byChannel"].(map[string]any)["online"].(map[string]any)["orders"] != float64(0) {
 		t.Fatalf("no online sales yet: %v", data(res)["byChannel"])
 	}
+	// Profit over time, by product and by department.
+	series := data(res)["series"].([]any)
+	if data(res)["granularity"] != "day" || len(series) != 1 {
+		t.Fatalf("one day of sales: %v %v", data(res)["granularity"], series)
+	}
+	if day := series[0].(map[string]any); day["profit"] != float64(800) || day["sales"] != float64(2600) || day["orders"] != float64(5) {
+		t.Fatalf("today's profit: %v", day)
+	}
+	products := data(res)["products"].([]any)
+	if len(products) != 1 {
+		t.Fatalf("one product sold: %v", products)
+	}
+	if p := products[0].(map[string]any); p["name"] != "Shea Butter" || p["profit"] != float64(800) || p["units"] != float64(6) || p["orders"] != float64(5) {
+		t.Fatalf("product profit: %v", p)
+	}
+	categories := data(res)["categories"].([]any)
+	if len(categories) != 1 || categories[0].(map[string]any)["category"].(map[string]any)["name"] != "Skin" || categories[0].(map[string]any)["profit"] != float64(800) {
+		t.Fatalf("department profit: %v", categories)
+	}
+	today := time.Now().In(nairobiZone(t)).Format("2006-01-02")
+	_, res, _ = request("GET", "/api/v1/admin/sales/summary?from="+today[:4]+"-01-01&to="+today, admin, "", "")
+	// Early in January the year so far is short enough to go by day.
+	if month := data(res)["series"].([]any); time.Now().In(nairobiZone(t)).YearDay() > 63 && (data(res)["granularity"] != "month" || len(month) > 12) {
+		t.Fatalf("a long range goes by month: %v %d", data(res)["granularity"], len(month))
+	}
+	if data(res)["total"].(map[string]any)["profit"] != float64(800) {
+		t.Fatalf("year to date profit: %v", data(res)["total"])
+	}
+	// The dashboard reads the same profit.
+	_, res, _ = request("GET", "/api/v1/admin/orders/summary", admin, "", "")
+	if p := data(res)["profit"].(map[string]any)["today"].(map[string]any); p["profit"] != float64(800) || p["costedSale"] != float64(2600) {
+		t.Fatalf("dashboard profit today: %v", p)
+	}
+	daily := data(res)["daily"].([]any)
+	if last := daily[len(daily)-1].(map[string]any); last["profit"] != float64(800) {
+		t.Fatalf("dashboard profit per day: %v", last)
+	}
 	_, res, _ = request("GET", "/api/v1/admin/orders?channel=shop&limit=50", admin, "", "")
 	if n := len(data(res)["items"].([]any)); n != 6 {
 		t.Fatalf("shop orders listed: %d", n)
@@ -283,4 +320,13 @@ func TestShopTill(t *testing.T) {
 	if n := len(data(res)["items"].([]any)); n != 1 {
 		t.Fatalf("search by M-Pesa code: %d", n)
 	}
+}
+
+func nairobiZone(t *testing.T) *time.Location {
+	t.Helper()
+	loc, err := time.LoadLocation("Africa/Nairobi")
+	if err != nil {
+		return time.FixedZone("EAT", 3*60*60)
+	}
+	return loc
 }

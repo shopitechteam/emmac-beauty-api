@@ -34,7 +34,7 @@ func (a *Handler) respond(c *gin.Context, o Order, err error) {
 	case err != nil:
 		internal(c, err)
 	case strings.Contains(c.FullPath(), "/admin/"):
-		success(c, 200, o.admin())
+		success(c, 200, a.staffView(c, o))
 	default:
 		success(c, 200, o.public())
 	}
@@ -285,5 +285,5 @@ func (a *Handler) markPaid(c *gin.Context) {
 			return
 		}
 	}
-	success(c, 200, o.admin())
+	success(c, 200, a.staffView(c, o))
 }

@@ -113,5 +113,5 @@ func (a *Handler) getAdminOrder(c *gin.Context) {
 		internal(c, err)
 		return
 	}
-	success(c, 200, o.admin())
+	success(c, 200, a.staffView(c, o))
 }

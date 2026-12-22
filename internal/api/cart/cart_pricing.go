@@ -61,11 +61,11 @@ func (a *Handler) SaveCart(c *gin.Context, doc *Cart) error {
 }
 func (a *Handler) PricedCart(c *gin.Context, doc *Cart, optionID string) (gin.H, []gin.H, error) {
 	if optionID == "" {
-		optionID = "nairobi-same-day"
+		optionID = "nyahururu"
 	}
 	option, ok := findOption(optionID)
 	if !ok {
-		option, _ = findOption("nairobi-same-day")
+		option, _ = findOption("nyahururu")
 		optionID = option.ID
 	}
 	lines := []gin.H{}
@@ -132,7 +132,7 @@ func (a *Handler) PricedCart(c *gin.Context, doc *Cart, optionID string) (gin.H,
 	}
 	fee := deliveryFee(subtotal, option)
 	total := subtotal + fee
-	out := gin.H{"id": "", "lines": lines, "totals": gin.H{"subtotal": subtotal, "discountTotal": 0, "deliveryFee": fee, "total": total, "vatIncluded": vatIncluded(total), "itemCount": count, "amountToFreeDelivery": max(0, 1500-subtotal)}, "deliveryOptionId": optionID, "isCheckoutable": checkoutable}
+	out := gin.H{"id": "", "lines": lines, "totals": gin.H{"subtotal": subtotal, "discountTotal": 0, "deliveryFee": fee, "total": total, "vatIncluded": vatIncluded(total), "itemCount": count, "amountToFreeDelivery": max(0, freeDeliveryThreshold-subtotal)}, "deliveryOptionId": optionID, "isCheckoutable": checkoutable}
 	if doc != nil {
 		out["id"] = doc.ID.Hex()
 		if doc.Token != "" {

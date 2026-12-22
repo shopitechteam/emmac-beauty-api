@@ -28,6 +28,9 @@ func (s *Store) EnsureIndexes(ctx context.Context) error {
 			{Keys: bson.D{{Key: "payment.paidAt", Value: -1}}},
 			{Keys: bson.D{{Key: "payment.receipt", Value: 1}}}},
 		// The unique key makes each stock movement apply at most once.
+		"stock_deliveries":    {{Keys: bson.D{{Key: "key", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: bson.D{{Key: "receivedAt", Value: -1}}}, {Keys: bson.D{{Key: "lines.variant", Value: 1}, {Key: "receivedAt", Value: -1}}}},
+		"stock_counts":        {{Keys: bson.D{{Key: "key", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: bson.D{{Key: "countedAt", Value: -1}}}},
+		"expenses":            {{Keys: bson.D{{Key: "date", Value: -1}, {Key: "createdAt", Value: -1}}}},
 		"inventory_movements": {{Keys: bson.D{{Key: "key", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: bson.D{{Key: "product", Value: 1}, {Key: "at", Value: -1}}}},
 		"carts":               {{Keys: bson.D{{Key: "user", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)}, {Keys: bson.D{{Key: "token", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)}, {Keys: bson.D{{Key: "expiresAt", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(0)}},
 		"banners":             {{Keys: bson.D{{Key: "placement", Value: 1}, {Key: "position", Value: 1}}}},

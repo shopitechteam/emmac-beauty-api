@@ -68,6 +68,11 @@ func (a *Handler) listProducts(admin bool) gin.HandlerFunc {
 			// Nothing sellable left: the admin's out-of-stock count and filter.
 			filter["inStock"] = false
 		}
+		if admin {
+			if ok := a.adminListFilters(c, filter); !ok {
+				return
+			}
+		}
 		if s := c.Query("onSale"); s == "true" {
 			filter["isOnSale"] = true
 		}
@@ -260,9 +265,14 @@ func (a *Handler) createProduct(c *gin.Context) {
 		bad(c, "Invalid product")
 		return
 	}
-	if stringValue(in["name"]) == "" || stringValue(in["description"]) == "" || stringValue(in["brand"]) == "" || stringValue(in["categoryId"]) == "" {
-		bad(c, "Name, description, brand and categoryId are required")
+	// The description can come later: quick add saves a product the shop
+	// can sell before anyone writes about it.
+	if stringValue(in["name"]) == "" || stringValue(in["brand"]) == "" || stringValue(in["categoryId"]) == "" {
+		bad(c, "Name, brand and categoryId are required")
 		return
+	}
+	if _, ok := in["description"]; !ok {
+		in["description"] = ""
 	}
 	if stringValue(in["slug"]) == "" {
 		in["slug"] = slug(stringValue(in["name"]))

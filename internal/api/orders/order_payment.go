@@ -341,5 +341,5 @@ func (a *Handler) resolvePaymentReview(c *gin.Context) {
 		internal(c, err)
 		return
 	}
-	success(c, http.StatusOK, o.admin())
+	success(c, http.StatusOK, a.staffView(c, o))
 }

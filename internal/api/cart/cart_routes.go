@@ -8,9 +8,13 @@ func (a *Handler) Register(v *gin.RouterGroup) {
 	v.GET("/delivery-options", func(c *gin.Context) {
 		opts := []gin.H{}
 		for _, o := range deliveryOptions {
-			opts = append(opts, gin.H{"id": o.ID, "label": o.Label, "description": o.Description, "price": o.Price, "eta": o.ETA, "isPickup": o.IsPickup})
+			areas := o.Areas
+			if areas == nil {
+				areas = []string{}
+			}
+			opts = append(opts, gin.H{"id": o.ID, "label": o.Label, "description": o.Description, "price": o.Price, "eta": o.ETA, "isPickup": o.IsPickup, "freeFrom": o.FreeFrom, "minOrder": o.MinOrder, "areas": areas})
 		}
-		success(c, 200, gin.H{"options": opts, "freeDeliveryThreshold": 1500, "vatRate": 0.16})
+		success(c, 200, gin.H{"options": opts, "freeDeliveryThreshold": freeDeliveryThreshold, "vatRate": 0.16})
 	})
 	g := v.Group("/cart", a.optionalAuth())
 	g.GET("", a.getCart)

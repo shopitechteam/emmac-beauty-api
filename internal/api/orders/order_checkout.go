@@ -138,6 +138,10 @@ func (a *Handler) placeOrder(c *gin.Context) {
 		subtotal += i.LineTotal
 		items = append(items, i)
 	}
+	if !service.MeetsDeliveryMinimum(subtotal, option) {
+		bad(c, service.DeliveryMinimumMessage(option))
+		return
+	}
 	// The buying price at the time of sale, for profit records.
 	if err = a.snapshotCosts(c.Request.Context(), items); err != nil {
 		internal(c, err)

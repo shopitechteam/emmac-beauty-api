@@ -21,6 +21,8 @@ func (a *Handler) RegisterAdmin(v *gin.RouterGroup) {
 	admin.GET("", a.listUsers)
 	admin.GET("/:id", a.getUser)
 	admin.PATCH("/:id/status", a.setUserStatus)
+	admin.POST("/staff", a.createStaff)
+	admin.PATCH("/:id/role", a.setStaffRole)
 }
 
 type customerStats struct {
@@ -89,10 +91,12 @@ func (a *Handler) listUsers(c *gin.Context) {
 	}
 	switch role := c.Query("role"); role {
 	case "":
-	case "customer", "admin":
+	case "customer", "admin", "attendant":
 		filter["roles"] = role
+	case "staff":
+		filter["roles"] = bson.M{"$in": bson.A{"admin", "attendant"}}
 	default:
-		httpx.Bad(c, "role must be customer or admin")
+		httpx.Bad(c, "role must be customer, admin, attendant or staff")
 		return
 	}
 	switch status := c.Query("status"); status {
@@ -197,7 +201,7 @@ func (a *Handler) setUserStatus(c *gin.Context) {
 		httpx.Failure(c, 409, "CONFLICT", "This account was closed by its owner and cannot be changed")
 		return
 	case in.Status == "suspended" && service.HasRole(target.Roles, "admin"):
-		httpx.Failure(c, 409, "CONFLICT", "Staff accounts cannot be suspended here")
+		httpx.Failure(c, 409, "CONFLICT", "Owner accounts cannot be suspended here")
 		return
 	}
 	if target.Status != in.Status {
@@ -215,6 +219,142 @@ func (a *Handler) setUserStatus(c *gin.Context) {
 			httpx.Failure(c, 409, "CONFLICT", "This account changed; reload and try again")
 			return
 		}
+	}
+	a.getUser(c)
+}
+
+// staffRoles turns the role the admin picks into the roles stored.
+var staffRoles = map[string][]string{
+	"admin":     {"customer", "admin"},
+	"attendant": {"customer", "attendant"},
+	"customer":  {"customer"},
+}
+
+// createStaff adds a shop attendant (or another owner) who signs in to the
+// admin with an email and password the owner chooses and passes on.
+func (a *Handler) createStaff(c *gin.Context) {
+	var in struct {
+		FirstName string `json:"firstName"`
+		LastName  string `json:"lastName"`
+		Email     string `json:"email"`
+		Phone     string `json:"phone"`
+		Password  string `json:"password"`
+		Role      string `json:"role"`
+	}
+	if c.ShouldBindJSON(&in) != nil {
+		httpx.Bad(c, "Invalid request body")
+		return
+	}
+	in.Email = strings.ToLower(strings.TrimSpace(in.Email))
+	in.FirstName = strings.TrimSpace(in.FirstName)
+	if in.Role == "" {
+		in.Role = "attendant"
+	}
+	roles, known := staffRoles[in.Role]
+	switch {
+	case !known || in.Role == "customer":
+		httpx.Bad(c, "role must be attendant or admin")
+		return
+	case in.FirstName == "" || len(in.FirstName) > 60 || len(in.LastName) > 60:
+		httpx.Bad(c, "Enter the person's first name")
+		return
+	case !service.ValidRegistration(in.Email, in.Password):
+		httpx.Bad(c, "Enter a valid email, and a password of at least 8 characters with a capital letter, a small letter and a number")
+		return
+	}
+	phone := ""
+	if raw := strings.TrimSpace(in.Phone); raw != "" {
+		normal, ok := service.NormalizeKenyanPhone(raw)
+		if !ok {
+			httpx.Bad(c, "Enter a valid Kenyan phone number")
+			return
+		}
+		phone = normal
+	}
+	hash, err := a.auth.HashPassword(in.Password)
+	if err != nil {
+		httpx.Internal(c, err)
+		return
+	}
+	now := time.Now().UTC()
+	u := user{ID: bson.NewObjectID(), Email: in.Email, PasswordHash: hash, FirstName: in.FirstName, LastName: strings.TrimSpace(in.LastName), Phone: phone, Roles: roles, Status: "active", EmailVerified: true, CreatedAt: now, UpdatedAt: now, RefreshTokens: []refreshRecord{}}
+	err = a.store.Users().CreateLocal(c.Request.Context(), u)
+	if mongo.IsDuplicateKeyError(err) {
+		httpx.Failure(c, 409, "CONFLICT", "That email already has an account. Use a different email, or change that account's role instead.")
+		return
+	}
+	if err != nil {
+		httpx.Internal(c, err)
+		return
+	}
+	httpx.Success(c, 201, adminUser(u, nil, customerStats{}))
+}
+
+// setStaffRole makes an account an attendant, an owner, or a plain customer
+// again. Nobody changes their own role, and the shop always keeps an owner.
+// Taking staff access away signs the person out everywhere.
+func (a *Handler) setStaffRole(c *gin.Context) {
+	id, ok := httpx.IDParam(c)
+	if !ok {
+		return
+	}
+	var in struct {
+		Role string `json:"role"`
+	}
+	if c.ShouldBindJSON(&in) != nil {
+		httpx.Bad(c, "role must be admin, attendant or customer")
+		return
+	}
+	roles, known := staffRoles[in.Role]
+	if !known {
+		httpx.Bad(c, "role must be admin, attendant or customer")
+		return
+	}
+	if id == CurrentUser(c).ID {
+		httpx.Failure(c, 409, "CONFLICT", "You cannot change your own role")
+		return
+	}
+	ctx := c.Request.Context()
+	var target user
+	err := a.store.Collection("users").FindOne(ctx, bson.M{"_id": id}).Decode(&target)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		httpx.NotFound(c, "User")
+		return
+	}
+	if err != nil {
+		httpx.Internal(c, err)
+		return
+	}
+	if target.Status == "closed" {
+		httpx.Failure(c, 409, "CONFLICT", "This account was closed by its owner and cannot be changed")
+		return
+	}
+	if service.HasRole(target.Roles, "admin") && in.Role != "admin" {
+		owners, err := a.store.Collection("users").CountDocuments(ctx, bson.M{"roles": "admin", "status": "active"})
+		if err != nil {
+			httpx.Internal(c, err)
+			return
+		}
+		if owners <= 1 {
+			httpx.Failure(c, 409, "CONFLICT", "The shop needs at least one owner")
+			return
+		}
+	}
+	// Other roles the account holds (none today) are kept.
+	kept := []string{}
+	for _, r := range target.Roles {
+		if r != "admin" && r != "attendant" && r != "customer" {
+			kept = append(kept, r)
+		}
+	}
+	update := bson.M{"$set": bson.M{"roles": append(kept, roles...), "updatedAt": time.Now().UTC()}}
+	if IsStaff(target.Roles) && !IsStaff(roles) || service.HasRole(target.Roles, "admin") && in.Role == "attendant" {
+		update["$set"].(bson.M)["refreshTokens"] = bson.A{}
+		update["$inc"] = bson.M{"sessionVersion": 1}
+	}
+	if _, err := a.store.Collection("users").UpdateOne(ctx, bson.M{"_id": id}, update); err != nil {
+		httpx.Internal(c, err)
+		return
 	}
 	a.getUser(c)
 }

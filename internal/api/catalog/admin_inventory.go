@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"errors"
+	"github.com/emmac-bebox/emmac-bebox-api/internal/api/auth"
 	"math"
 	"sort"
 	"strconv"
@@ -111,6 +112,7 @@ type inventoryRow struct {
 	LowThreshold  int    `json:"lowStockThreshold"`
 	IsOnRequest   bool   `json:"isOnRequest"`
 	State         string `json:"state"`
+	UnitsSold     int    `json:"unitsSold"` // the product's, all time: the till puts best sellers first
 }
 
 type inventoryGroup struct {
@@ -135,7 +137,7 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 		internal(c, err)
 		return
 	}
-	cur, err := a.collection("products").Find(ctx, bson.M{"status": bson.M{"$ne": "archived"}}, options.Find().SetProjection(bson.M{"name": 1, "slug": 1, "status": 1, "brand": 1, "category": 1, "variants": 1}))
+	cur, err := a.collection("products").Find(ctx, bson.M{"status": bson.M{"$ne": "archived"}}, options.Find().SetProjection(bson.M{"name": 1, "slug": 1, "status": 1, "brand": 1, "category": 1, "variants": 1, "stats.unitsSold": 1}))
 	if err != nil {
 		internal(c, err)
 		return
@@ -145,6 +147,7 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 		internal(c, err)
 		return
 	}
+	seesCosts := auth.SeesCosts(c)
 	rows := []inventoryRow{}
 	summary := gin.H{}
 	skus, in, low, out, onRequest, units, reserved, value := 0, 0, 0, 0, 0, 0, 0, 0
@@ -166,7 +169,10 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 			if len(v.ImageKeys) > 0 {
 				image = a.mediaURL(v.ImageKeys[0])
 			}
-			row := inventoryRow{ProductID: p.ID.Hex(), ProductName: p.Name, ProductSlug: p.Slug, ProductStatus: p.Status, Brand: p.Brand, CategoryID: category, CategoryName: names[category], GroupID: group, GroupName: names[group], VariantID: v.ID.Hex(), SKU: v.SKU, Label: strings.Join(label, ", "), ImageURL: image, Price: v.Price, CostPrice: v.CostPrice, Barcode: v.Barcode, Stock: v.Stock, Reserved: v.Reserved, OnHand: v.Stock + v.Reserved, LowThreshold: v.LowStockThreshold, IsOnRequest: v.IsOnRequest, State: stockState(v)}
+			row := inventoryRow{ProductID: p.ID.Hex(), ProductName: p.Name, ProductSlug: p.Slug, ProductStatus: p.Status, Brand: p.Brand, CategoryID: category, CategoryName: names[category], GroupID: group, GroupName: names[group], VariantID: v.ID.Hex(), SKU: v.SKU, Label: strings.Join(label, ", "), ImageURL: image, Price: v.Price, CostPrice: v.CostPrice, Barcode: v.Barcode, Stock: v.Stock, Reserved: v.Reserved, OnHand: v.Stock + v.Reserved, LowThreshold: v.LowStockThreshold, IsOnRequest: v.IsOnRequest, State: stockState(v), UnitsSold: int(number(p.Stats["unitsSold"]))}
+			if !seesCosts {
+				row.CostPrice = 0
+			}
 			rows = append(rows, row)
 			skus++
 			switch row.State {
@@ -203,7 +209,9 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 	}
 	summary["skus"], summary["inStock"], summary["lowStock"], summary["outOfStock"], summary["onRequest"] = skus, in, low, out, onRequest
 	summary["unitsOnHand"], summary["unitsReserved"], summary["stockValue"] = units, reserved, value
-	summary["stockCost"], summary["skusWithoutCost"] = costValue, noCost
+	if seesCosts {
+		summary["stockCost"], summary["skusWithoutCost"] = costValue, noCost
+	}
 	categoryTotals := []inventoryGroup{}
 	for _, g := range byGroup {
 		categoryTotals = append(categoryTotals, *g)
@@ -217,8 +225,19 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 		return
 	}
 	group := c.Query("group")
+	// variants: a comma-separated list of variant ids, for screens that were
+	// handed a set of items (stickers for a delivery just received).
+	only := map[string]bool{}
+	for _, id := range strings.Split(c.Query("variants"), ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			only[id] = true
+		}
+	}
 	filtered := rows[:0:0]
 	for _, row := range rows {
+		if len(only) > 0 && !only[row.VariantID] {
+			continue
+		}
 		if state != "" && row.State != state {
 			continue
 		}
@@ -240,6 +259,17 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 		})
 	case "stock":
 		sort.SliceStable(filtered, func(i, j int) bool { return filtered[i].Stock < filtered[j].Stock })
+	case "popular":
+		// Best sellers first; within a product its variants stay together.
+		sort.SliceStable(filtered, func(i, j int) bool {
+			if filtered[i].UnitsSold != filtered[j].UnitsSold {
+				return filtered[i].UnitsSold > filtered[j].UnitsSold
+			}
+			if filtered[i].ProductName != filtered[j].ProductName {
+				return strings.ToLower(filtered[i].ProductName) < strings.ToLower(filtered[j].ProductName)
+			}
+			return filtered[i].SKU < filtered[j].SKU
+		})
 	default:
 		bad(c, "Invalid sort")
 		return

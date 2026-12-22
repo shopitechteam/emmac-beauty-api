@@ -27,4 +27,7 @@ type deliveryOption = service.DeliveryOption
 var deliveryOptions = service.DeliveryOptions
 var findOption = service.FindDeliveryOption
 var deliveryFee = service.DeliveryFee
+
+const freeDeliveryThreshold = service.FreeDeliveryThreshold
+
 var vatIncluded = service.VATIncluded
