@@ -90,29 +90,31 @@ func (a *Handler) setDiscount(c *gin.Context) {
 }
 
 type inventoryRow struct {
-	ProductID     string `json:"productId"`
-	ProductName   string `json:"productName"`
-	ProductSlug   string `json:"productSlug"`
-	ProductStatus string `json:"productStatus"`
-	Brand         string `json:"brand"`
-	CategoryID    string `json:"categoryId"`
-	CategoryName  string `json:"categoryName"`
-	GroupID       string `json:"groupId"`
-	GroupName     string `json:"groupName"`
-	VariantID     string `json:"variantId"`
-	SKU           string `json:"sku"`
-	Label         string `json:"label"`
-	ImageURL      string `json:"imageUrl"`
-	Price         int    `json:"price"`
-	CostPrice     int    `json:"costPrice"`
-	Barcode       string `json:"barcode,omitempty"`
-	Stock         int    `json:"stock"`
-	Reserved      int    `json:"reserved"`
-	OnHand        int    `json:"onHand"`
-	LowThreshold  int    `json:"lowStockThreshold"`
-	IsOnRequest   bool   `json:"isOnRequest"`
-	State         string `json:"state"`
-	UnitsSold     int    `json:"unitsSold"` // the product's, all time: the till puts best sellers first
+	ProductID      string `json:"productId"`
+	ProductName    string `json:"productName"`
+	ProductSlug    string `json:"productSlug"`
+	ProductStatus  string `json:"productStatus"`
+	Brand          string `json:"brand"`
+	CategoryID     string `json:"categoryId"`
+	CategoryName   string `json:"categoryName"`
+	GroupID        string `json:"groupId"`
+	GroupName      string `json:"groupName"`
+	VariantID      string `json:"variantId"`
+	SKU            string `json:"sku"`
+	Label          string `json:"label"`
+	ImageURL       string `json:"imageUrl"`
+	Price          int    `json:"price"`
+	CostPrice      int    `json:"costPrice"`
+	Barcode        string `json:"barcode,omitempty"`
+	Stock          int    `json:"stock"`
+	Reserved       int    `json:"reserved"`
+	OnHand         int    `json:"onHand"`
+	LowThreshold   int    `json:"lowStockThreshold"`
+	IsOnRequest    bool   `json:"isOnRequest"`
+	State          string `json:"state"`
+	NextExpiryDate string `json:"nextExpiryDate,omitempty"`
+	ExpiryStatus   string `json:"expiryStatus,omitempty"`
+	UnitsSold      int    `json:"unitsSold"` // the product's, all time: the till puts best sellers first
 }
 
 type inventoryGroup struct {
@@ -153,6 +155,9 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 	skus, in, low, out, onRequest, units, reserved, value := 0, 0, 0, 0, 0, 0, 0, 0
 	// What the stock cost to buy, over the SKUs with a buying price; noCost counts the rest.
 	costValue, noCost := 0, 0
+	expiringSoon, expired, dated := 0, 0, 0
+	today := time.Now().In(nairobi)
+	firstDay, lastDay := today.Format(time.DateOnly), today.AddDate(0, 0, 30).Format(time.DateOnly)
 	byGroup := map[string]*inventoryGroup{}
 	for _, p := range products {
 		category := p.Category.Hex()
@@ -172,6 +177,17 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 			row := inventoryRow{ProductID: p.ID.Hex(), ProductName: p.Name, ProductSlug: p.Slug, ProductStatus: p.Status, Brand: p.Brand, CategoryID: category, CategoryName: names[category], GroupID: group, GroupName: names[group], VariantID: v.ID.Hex(), SKU: v.SKU, Label: strings.Join(label, ", "), ImageURL: image, Price: v.Price, CostPrice: v.CostPrice, Barcode: v.Barcode, Stock: v.Stock, Reserved: v.Reserved, OnHand: v.Stock + v.Reserved, LowThreshold: v.LowStockThreshold, IsOnRequest: v.IsOnRequest, State: stockState(v), UnitsSold: int(number(p.Stats["unitsSold"]))}
 			if !seesCosts {
 				row.CostPrice = 0
+			}
+			row.NextExpiryDate = v.NextExpiryDate
+			row.ExpiryStatus = expiryStatus(row.NextExpiryDate, row.OnHand, firstDay, lastDay)
+			if row.OnHand > 0 && row.NextExpiryDate != "" {
+				dated++
+			}
+			switch row.ExpiryStatus {
+			case "soon":
+				expiringSoon++
+			case "expired":
+				expired++
 			}
 			rows = append(rows, row)
 			skus++
@@ -207,6 +223,7 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 			g.Value += row.OnHand * row.Price
 		}
 	}
+	summary["products"], summary["expiringSoon"], summary["expired"], summary["datedSkus"] = len(products), expiringSoon, expired, dated
 	summary["skus"], summary["inStock"], summary["lowStock"], summary["outOfStock"], summary["onRequest"] = skus, in, low, out, onRequest
 	summary["unitsOnHand"], summary["unitsReserved"], summary["stockValue"] = units, reserved, value
 	if seesCosts {
@@ -224,6 +241,11 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 		bad(c, "Invalid state")
 		return
 	}
+	expiry := c.Query("expiry")
+	if expiry != "" && expiry != "soon" && expiry != "expired" {
+		bad(c, "Invalid expiry")
+		return
+	}
 	group := c.Query("group")
 	// variants: a comma-separated list of variant ids, for screens that were
 	// handed a set of items (stickers for a delivery just received).
@@ -236,6 +258,9 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 	filtered := rows[:0:0]
 	for _, row := range rows {
 		if len(only) > 0 && !only[row.VariantID] {
+			continue
+		}
+		if expiry != "" && row.ExpiryStatus != expiry {
 			continue
 		}
 		if state != "" && row.State != state {
@@ -252,6 +277,9 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 	switch c.DefaultQuery("sort", "name") {
 	case "name":
 		sort.SliceStable(filtered, func(i, j int) bool {
+			if expiry != "" && filtered[i].NextExpiryDate != filtered[j].NextExpiryDate {
+				return filtered[i].NextExpiryDate < filtered[j].NextExpiryDate
+			}
 			if filtered[i].ProductName != filtered[j].ProductName {
 				return strings.ToLower(filtered[i].ProductName) < strings.ToLower(filtered[j].ProductName)
 			}

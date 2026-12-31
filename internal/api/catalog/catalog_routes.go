@@ -19,6 +19,7 @@ func (a *Handler) Register(v *gin.RouterGroup) {
 	staff := v.Group("/admin", a.requireAuth(), a.staffOnly())
 	staff.GET("/inventory", a.inventoryReport)
 	staff.POST("/products/:id/stock", a.adjustStock)
+	staff.PUT("/products/:id/variants/:variantId/expiry", a.setStockExpiry)
 	staff.GET("/products/:id/stock-movements", a.listStockMovements)
 	staff.GET("/stock/deliveries", a.listDeliveries)
 	staff.POST("/stock/deliveries", a.receiveDelivery)

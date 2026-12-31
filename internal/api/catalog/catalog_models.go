@@ -22,6 +22,7 @@ type Variant struct {
 	// CostPrice is what the shop paid per unit; 0 means not recorded. Staff only.
 	CostPrice         int      `bson:"costPrice"`
 	Barcode           string   `bson:"barcode"`
+	NextExpiryDate    string   `bson:"nextExpiryDate,omitempty"`
 	Stock             int      `bson:"stock"`    // available to sell
 	Reserved          int      `bson:"reserved"` // in orders placed but not yet shipped
 	LowStockThreshold int      `bson:"lowStockThreshold"`

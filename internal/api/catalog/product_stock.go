@@ -43,6 +43,7 @@ func newVariantsStartEmpty(row bson.M) {
 	for _, item := range raw {
 		if v, ok := item.(map[string]any); ok {
 			v["reserved"] = 0
+			delete(v, "nextExpiryDate")
 		}
 	}
 	delete(row, "restockedOrderLines")
@@ -68,9 +69,15 @@ func mergeStock(current Product, raw []any, by bson.ObjectID) ([]*repository.Mov
 		if existing != nil {
 			kept[id] = true
 			v["stock"], v["reserved"] = existing.Stock, existing.Reserved
+			if existing.NextExpiryDate != "" {
+				v["nextExpiryDate"] = existing.NextExpiryDate
+			} else {
+				delete(v, "nextExpiryDate")
+			}
 			continue
 		}
 		v["reserved"] = 0
+		delete(v, "nextExpiryDate")
 		if m := openingMovement(current.ID, v, by); m != nil {
 			moves = append(moves, m)
 		}

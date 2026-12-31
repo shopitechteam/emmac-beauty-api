@@ -202,6 +202,7 @@ func (a *Handler) copyProduct(c *gin.Context) {
 		v["_id"] = bson.NewObjectID()
 		v["sku"] = strings.ToUpper(stringValue(v["sku"]) + "-" + suffix + strconv.Itoa(i))
 		v["stock"], v["reserved"], v["barcode"] = 0, 0, ""
+		delete(v, "nextExpiryDate")
 		variants[i] = v
 	}
 	if _, err := a.collection("products").InsertOne(ctx, src); err != nil {

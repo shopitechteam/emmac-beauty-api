@@ -98,6 +98,15 @@ func TestInventoryLifecycle(t *testing.T) {
 		}
 	}
 	counts("created", 4, 0, 4)
+	expiryPath := "/api/v1/admin/products/" + pid + "/variants/" + vid + "/expiry"
+	expiryDate := time.Now().UTC().AddDate(0, 0, 10).Format(time.DateOnly)
+	if status, res := request("PUT", expiryPath, admin, "", `{"nextExpiryDate":"`+expiryDate+`"}`); status != 200 {
+		t.Fatalf("set expiry: %d %v", status, res)
+	}
+	if status, _ := request("PUT", expiryPath, admin, "", `{"nextExpiryDate":"2026-02-30"}`); status != 422 {
+		t.Fatalf("invalid expiry: %d", status)
+	}
+	counts("expiry recorded", 4, 0, 4)
 
 	// A cart holds no stock, but cannot ask for more than is available.
 	buyer := register("buyer@example.com")
@@ -142,6 +151,17 @@ func TestInventoryLifecycle(t *testing.T) {
 		t.Fatalf("save product: %d %v", status, res)
 	}
 	counts("after product save", 3, 1, 4)
+	status, res = request("GET", "/api/v1/admin/inventory?expiry=soon", admin, "", "")
+	if status != 200 {
+		t.Fatalf("read expiry alerts: %d %v", status, res)
+	}
+	expiring := data(res)["items"].([]any)
+	if len(expiring) != 1 || expiring[0].(map[string]any)["nextExpiryDate"] != expiryDate {
+		t.Fatalf("product save should preserve expiry: %v", expiring)
+	}
+	if status, res := request("PUT", expiryPath, admin, "", `{"nextExpiryDate":""}`); status != 200 {
+		t.Fatalf("clear expiry: %d %v", status, res)
+	}
 	status, res = request("PATCH", "/api/v1/admin/products/"+pid, admin, "", `{"variants":[{"sku":"PAW-2","price":900,"stock":0}]}`)
 	if status != 409 {
 		t.Fatalf("removing a reserved variant must be refused: %d %v", status, res)
