@@ -7,10 +7,10 @@ import (
 
 func TestMpesaResultMessage(t *testing.T) {
 	cases := map[string]string{
-		"1032":  "You cancelled the M-Pesa prompt.",
-		" 2001": "The M-Pesa PIN entered was incorrect.",
-		"1":     "Your M-Pesa balance was not enough for this payment.",
-		"4242":  "M-Pesa could not complete this payment.",
+		"1032": "You cancelled the M-Pesa prompt.",
+		"2001": "The M-Pesa PIN entered was incorrect.",
+		"1":    "Your M-Pesa balance was not enough for this payment.",
+		"4242": "M-Pesa could not complete this payment.",
 	}
 	for code, want := range cases {
 		if got := MpesaResultMessage(code); got != want {

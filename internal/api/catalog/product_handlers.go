@@ -3,6 +3,11 @@ package catalog
 import (
 	"context"
 	"errors"
+	"math"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/auth"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/repository"
@@ -10,14 +15,11 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
-	"regexp"
-	"strconv"
-	"strings"
-	"time"
 )
 
 func (a *Handler) listProducts(admin bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		ctx := c.Request.Context()
 		filter := bson.M{}
 		if !admin {
 			filter["status"] = "active"
@@ -48,7 +50,7 @@ func (a *Handler) listProducts(admin bool) gin.HandlerFunc {
 				bson.M{"shortDescription": term},
 				bson.M{"tags": term},
 			}
-			categoryIDs, err := a.categoryIDsForSearch(c.Request.Context(), safe, admin)
+			categoryIDs, err := a.categoryIDsWithDescendants(ctx, bson.M{"$or": bson.A{bson.M{"name": term}, bson.M{"slug": term}}}, admin)
 			if err != nil {
 				internal(c, err)
 				return
@@ -78,7 +80,7 @@ func (a *Handler) listProducts(admin bool) gin.HandlerFunc {
 		}
 		if s := c.Query("minRating"); s != "" {
 			rating, err := strconv.ParseFloat(s, 64)
-			if err != nil || rating < 0 || rating > 5 {
+			if err != nil || math.IsNaN(rating) || rating < 0 || rating > 5 {
 				bad(c, "Invalid minRating")
 				return
 			}
@@ -89,53 +91,12 @@ func (a *Handler) listProducts(admin bool) gin.HandlerFunc {
 			filter["tags"] = s
 		}
 		if s := c.Query("categorySlug"); s != "" {
-			var row bson.M
-			categoryFilter := bson.M{"slug": s}
-			if !admin {
-				categoryFilter["isActive"] = true
-			}
-			err := a.collection("categories").FindOne(c.Request.Context(), categoryFilter).Decode(&row)
-			if errors.Is(err, mongo.ErrNoDocuments) {
-				filter["_id"] = bson.M{"$in": bson.A{}}
-			} else if err != nil {
+			ids, err := a.categoryIDsWithDescendants(ctx, bson.M{"slug": s}, admin)
+			if err != nil {
 				internal(c, err)
 				return
-			} else {
-				// Products can be assigned to a leaf category. A parent category
-				// therefore includes its children and grandchildren in the shop.
-				ids := bson.A{row["_id"]}
-				frontier := bson.A{row["_id"]}
-				for depth := 0; depth < 2 && len(frontier) > 0; depth++ {
-					childFilter := bson.M{"parent": bson.M{"$in": frontier}}
-					if !admin {
-						childFilter["isActive"] = true
-					}
-					cur, findErr := a.collection("categories").Find(c.Request.Context(), childFilter)
-					if findErr != nil {
-						internal(c, findErr)
-						return
-					}
-					next := bson.A{}
-					for cur.Next(c.Request.Context()) {
-						var child bson.M
-						if err = cur.Decode(&child); err != nil {
-							break
-						}
-						next = append(next, child["_id"])
-					}
-					if err == nil {
-						err = cur.Err()
-					}
-					cur.Close(c.Request.Context())
-					if err != nil {
-						internal(c, err)
-						return
-					}
-					ids = append(ids, next...)
-					frontier = next
-				}
-				filter["category"] = bson.M{"$in": ids}
 			}
+			addProductFilter(filter, "category", bson.M{"$in": ids})
 		}
 		if s := c.Query("ids"); s != "" {
 			ids := bson.A{}
@@ -170,34 +131,39 @@ func (a *Handler) listProducts(admin bool) gin.HandlerFunc {
 			filter["minPrice"] = prices
 		}
 		page, limit := pageLimit(c)
-		total, err := a.collection("products").CountDocuments(c.Request.Context(), filter)
-		if err != nil {
-			internal(c, err)
+		if page > math.MaxInt64/limit {
+			bad(c, "Invalid page")
 			return
 		}
-		sort := bson.D{{Key: "createdAt", Value: -1}}
+		offset := (page - 1) * limit
+		sort := bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}
 		switch c.Query("sort") {
 		case "price_asc":
-			sort = bson.D{{Key: "minPrice", Value: 1}}
+			sort = bson.D{{Key: "minPrice", Value: 1}, {Key: "_id", Value: 1}}
 		case "price_desc":
-			sort = bson.D{{Key: "minPrice", Value: -1}}
+			sort = bson.D{{Key: "minPrice", Value: -1}, {Key: "_id", Value: -1}}
 		case "rating":
-			sort = bson.D{{Key: "ratingAverage", Value: -1}, {Key: "reviewCount", Value: -1}}
+			sort = bson.D{{Key: "ratingAverage", Value: -1}, {Key: "reviewCount", Value: -1}, {Key: "_id", Value: -1}}
 		case "featured":
-			sort = bson.D{{Key: "isFeatured", Value: -1}, {Key: "createdAt", Value: -1}}
+			sort = bson.D{{Key: "isFeatured", Value: -1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}
 		case "bestselling":
-			sort = bson.D{{Key: "stats.unitsSold", Value: -1}}
+			sort = bson.D{{Key: "stats.unitsSold", Value: -1}, {Key: "_id", Value: -1}}
 		}
-		cur, err := a.collection("products").Find(c.Request.Context(), filter, options.Find().SetSkip((page-1)*limit).SetLimit(limit).SetSort(sort))
+		full := admin && c.Query("view") == "full"
+		find := options.Find().SetSkip(offset).SetLimit(limit).SetSort(sort)
+		if !full {
+			find.SetProjection(productCardFields)
+		}
+		products := a.collection("products")
+		cur, err := products.Find(ctx, filter, find)
 		if err != nil {
 			internal(c, err)
 			return
 		}
-		defer cur.Close(c.Request.Context())
+		defer cur.Close(ctx)
 		items := []gin.H{}
-		full := admin && c.Query("view") == "full"
 		var listed []Product
-		for cur.Next(c.Request.Context()) {
+		for cur.Next(ctx) {
 			var p Product
 			if err = cur.Decode(&p); err != nil {
 				internal(c, err)
@@ -214,8 +180,21 @@ func (a *Handler) listProducts(admin bool) gin.HandlerFunc {
 			internal(c, err)
 			return
 		}
+		// A short page gives the exact total unless the offset skipped every match.
+		total := offset + int64(len(items))
+		if int64(len(items)) == limit || (page > 1 && len(items) == 0) {
+			count := options.Count()
+			if len(filter) == 0 {
+				count.SetHint("_id_")
+			}
+			total, err = products.CountDocuments(ctx, filter, count)
+			if err != nil {
+				internal(c, err)
+				return
+			}
+		}
 		if full {
-			if err = a.nameCategories(c.Request.Context(), items, listed); err != nil {
+			if err = a.nameCategories(ctx, items, listed); err != nil {
 				internal(c, err)
 				return
 			}
@@ -452,45 +431,45 @@ func (a *Handler) deleteProduct(c *gin.Context) {
 
 // categoryIDsForSearch includes descendants so a parent category name finds
 // products assigned to its child and grandchild categories.
-func (a *Handler) categoryIDsForSearch(ctx context.Context, safe string, admin bool) (bson.A, error) {
-	term := bson.M{"$regex": safe, "$options": "i"}
-	filter := bson.M{"$or": bson.A{bson.M{"name": term}, bson.M{"slug": term}}}
-	if !admin {
-		filter["isActive"] = true
-	}
-	cur, err := a.collection("categories").Find(ctx, filter, options.Find().SetProjection(bson.M{"_id": 1}))
-	if err != nil {
-		return nil, err
-	}
-	var rows []struct {
-		ID bson.ObjectID `bson:"_id"`
-	}
-	if err = cur.All(ctx, &rows); err != nil {
-		return nil, err
-	}
+// Include the matched categories and up to two levels of descendants.
+func (a *Handler) categoryIDsWithDescendants(ctx context.Context, filter bson.M, admin bool) (bson.A, error) {
 	ids := bson.A{}
-	for _, row := range rows {
-		ids = append(ids, row.ID)
-	}
-	frontier := ids
-	for depth := 0; depth < 2 && len(frontier) > 0; depth++ {
-		childFilter := bson.M{"parent": bson.M{"$in": frontier}}
+	seen := map[bson.ObjectID]bool{}
+	for range 3 {
 		if !admin {
-			childFilter["isActive"] = true
+			filter["isActive"] = true
 		}
-		cur, err = a.collection("categories").Find(ctx, childFilter, options.Find().SetProjection(bson.M{"_id": 1}))
+		cur, err := a.collection("categories").Find(ctx, filter, options.Find().SetProjection(bson.M{"_id": 1}))
 		if err != nil {
 			return nil, err
 		}
-		rows = nil
-		if err = cur.All(ctx, &rows); err != nil {
+		var rows []struct {
+			ID bson.ObjectID `bson:"_id"`
+		}
+		if err := cur.All(ctx, &rows); err != nil {
 			return nil, err
 		}
-		frontier = bson.A{}
+		frontier := bson.A{}
 		for _, row := range rows {
-			frontier = append(frontier, row.ID)
+			if !seen[row.ID] {
+				seen[row.ID] = true
+				frontier = append(frontier, row.ID)
+			}
+		}
+		if len(frontier) == 0 {
+			break
 		}
 		ids = append(ids, frontier...)
+		filter = bson.M{"parent": bson.M{"$in": frontier}}
 	}
 	return ids, nil
+}
+
+func addProductFilter(filter bson.M, field string, condition any) {
+	if _, exists := filter[field]; !exists {
+		filter[field] = condition
+		return
+	}
+	conditions, _ := filter["$and"].(bson.A)
+	filter["$and"] = append(conditions, bson.M{field: condition})
 }

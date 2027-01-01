@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
@@ -40,21 +41,38 @@ func (a *Handler) productFacets(c *gin.Context) {
 		return
 	}
 
-	productCursor, err := a.collection("products").Find(ctx, bson.M{"status": "active"}, options.Find().SetProjection(bson.M{"brand": 1, "brandSlug": 1, "category": 1, "minPrice": 1, "inStock": 1, "isOnSale": 1, "ratingAverage": 1, "reviewCount": 1}))
+	// Return one row per category and brand. Keep slug normalization and the
+	// active category hierarchy in Go, where they follow the catalogue rules.
+	price := bson.M{"$ifNull": bson.A{"$minPrice", 0}}
+	productCursor, err := a.collection("products").Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$match", Value: bson.M{"status": "active"}}},
+		{{Key: "$group", Value: bson.M{
+			"_id":      bson.M{"brand": "$brand", "brandSlug": "$brandSlug", "category": "$category"},
+			"total":    bson.M{"$sum": 1},
+			"minPrice": bson.M{"$min": price},
+			"maxPrice": bson.M{"$max": price},
+			"inStock":  bson.M{"$sum": bson.M{"$cond": bson.A{bson.M{"$eq": bson.A{"$inStock", true}}, 1, 0}}},
+			"onSale":   bson.M{"$sum": bson.M{"$cond": bson.A{bson.M{"$eq": bson.A{"$isOnSale", true}}, 1, 0}}},
+			"reviewed": bson.M{"$sum": bson.M{"$cond": bson.A{bson.M{"$gt": bson.A{"$reviewCount", 0}}, 1, 0}}},
+		}}},
+	})
 	if err != nil {
 		internal(c, err)
 		return
 	}
 	defer productCursor.Close(ctx)
-	type productRow struct {
-		Brand         string        `bson:"brand"`
-		BrandSlug     string        `bson:"brandSlug"`
-		Category      bson.ObjectID `bson:"category"`
-		MinPrice      int           `bson:"minPrice"`
-		InStock       bool          `bson:"inStock"`
-		IsOnSale      bool          `bson:"isOnSale"`
-		RatingAverage float64       `bson:"ratingAverage"`
-		ReviewCount   int           `bson:"reviewCount"`
+	type productGroup struct {
+		ID struct {
+			Brand     string        `bson:"brand"`
+			BrandSlug string        `bson:"brandSlug"`
+			Category  bson.ObjectID `bson:"category"`
+		} `bson:"_id"`
+		Total    int `bson:"total"`
+		MinPrice int `bson:"minPrice"`
+		MaxPrice int `bson:"maxPrice"`
+		InStock  int `bson:"inStock"`
+		OnSale   int `bson:"onSale"`
+		Reviewed int `bson:"reviewed"`
 	}
 	type brandFacet struct {
 		Name  string `json:"name"`
@@ -65,7 +83,7 @@ func (a *Handler) productFacets(c *gin.Context) {
 	categoryCounts := map[bson.ObjectID]int{}
 	total, minPrice, maxPrice, inStock, onSale, reviewed := 0, 0, 0, 0, 0, 0
 	for productCursor.Next(ctx) {
-		var row productRow
+		var row productGroup
 		if err = productCursor.Decode(&row); err != nil {
 			internal(c, err)
 			return
@@ -73,38 +91,35 @@ func (a *Handler) productFacets(c *gin.Context) {
 		if total == 0 || row.MinPrice < minPrice {
 			minPrice = row.MinPrice
 		}
-		if row.MinPrice > maxPrice {
-			maxPrice = row.MinPrice
-		}
-		total++
-		if row.InStock {
-			inStock++
-		}
-		if row.IsOnSale {
-			onSale++
-		}
-		if row.ReviewCount > 0 {
-			reviewed++
-		}
-		brandSlug := row.BrandSlug
+		maxPrice = max(maxPrice, row.MaxPrice)
+		total += row.Total
+		inStock += row.InStock
+		onSale += row.OnSale
+		reviewed += row.Reviewed
+		brandSlug := row.ID.BrandSlug
 		if brandSlug == "" {
-			brandSlug = slug(row.Brand)
+			brandSlug = slug(row.ID.Brand)
 		}
 		if brandSlug != "" {
-			if brandCounts[brandSlug] == nil {
-				brandCounts[brandSlug] = &brandFacet{Name: strings.TrimSpace(row.Brand), Slug: brandSlug}
+			name := strings.TrimSpace(row.ID.Brand)
+			brand := brandCounts[brandSlug]
+			if brand == nil {
+				brand = &brandFacet{Name: name, Slug: brandSlug}
+				brandCounts[brandSlug] = brand
+			} else if name != "" && (brand.Name == "" || name < brand.Name) {
+				brand.Name = name
 			}
-			brandCounts[brandSlug].Count++
+			brand.Count += row.Total
 		}
 		// Count each product in its leaf category and every active ancestor.
 		seen := map[bson.ObjectID]bool{}
-		for id := row.Category; id != bson.NilObjectID && !seen[id]; {
+		for id := row.ID.Category; id != bson.NilObjectID && !seen[id]; {
 			seen[id] = true
 			category, ok := categoriesByID[id]
 			if !ok {
 				break
 			}
-			categoryCounts[id]++
+			categoryCounts[id] += row.Total
 			id = category.Parent
 		}
 	}

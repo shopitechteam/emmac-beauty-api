@@ -174,6 +174,20 @@ func (a *Handler) publicProduct(p Product) gin.H {
 	}
 	return gin.H{"id": p.ID.Hex(), "name": p.Name, "slug": p.Slug, "description": p.Description, "shortDescription": p.ShortDescription, "brand": p.Brand, "brandSlug": p.BrandSlug, "category": gin.H{"id": p.Category.Hex()}, "heroImageUrl": a.mediaURL(hero), "specifications": httpx.NonNil(p.Specifications), "tags": httpx.NonNil(p.Tags), "variants": variants, "minPrice": p.MinPrice, "maxPrice": p.MaxPrice, "inStock": p.InStock, "stockState": state, "status": p.Status, "isFeatured": p.IsFeatured, "ratingAverage": p.RatingAverage, "reviewCount": p.ReviewCount, "publishedAt": p.PublishedAt, "isOnSale": p.IsOnSale, "maxDiscountPercent": p.MaxDiscountPercent, "unitsSold": unitsSold, "seoTitle": p.SEOTitle, "seoDescription": p.SEODescription, "seoKeywords": httpx.NonNil(p.SEOKeywords), "createdAt": p.CreatedAt, "updatedAt": p.UpdatedAt}
 }
+
+// Product cards only need the fields used below, even when a description or
+// other product detail was used for matching the query.
+var productCardFields = bson.M{
+	"name": 1, "slug": 1, "brand": 1, "brandSlug": 1, "category": 1,
+	"minPrice": 1, "maxPrice": 1, "maxDiscountPercent": 1, "inStock": 1, "status": 1,
+	"stats.unitsSold": 1, "publishedAt": 1, "isFeatured": 1, "ratingAverage": 1,
+	"reviewCount": 1, "isOnSale": 1, "createdAt": 1,
+	"variants._id": 1, "variants.isActive": 1, "variants.attributes": 1,
+	"variants.imageKeys": 1, "variants.videoKey": 1, "variants.stock": 1,
+	"variants.lowStockThreshold": 1, "variants.isOnRequest": 1,
+	"variants.price": 1, "variants.compareAtPrice": 1,
+}
+
 func (a *Handler) productCard(p Product) gin.H {
 	media := []gin.H{}
 	image := ""
@@ -181,7 +195,11 @@ func (a *Handler) productCard(p Product) gin.H {
 	state := "out"
 	rank := map[string]int{"out": 0, "onRequest": 1, "low": 2, "in": 3}
 	compare := 0
+	active := 0
 	for _, v := range p.Variants {
+		if v.IsActive {
+			active++
+		}
 		if v.IsActive && len(v.ImageKeys) > 0 {
 			label := ""
 			for _, x := range v.Attributes {
@@ -212,12 +230,6 @@ func (a *Handler) productCard(p Product) gin.H {
 	}
 	if n, ok := p.Stats["unitsSold"].(int64); ok {
 		units = int(n)
-	}
-	active := 0
-	for _, v := range p.Variants {
-		if v.IsActive {
-			active++
-		}
 	}
 	return gin.H{"id": p.ID.Hex(), "name": p.Name, "slug": p.Slug, "brand": p.Brand, "brandSlug": p.BrandSlug, "categoryId": p.Category.Hex(), "imageUrl": image, "variantMedia": media, "hasVideo": hasVideo, "minPrice": p.MinPrice, "maxPrice": p.MaxPrice, "compareAtPrice": compare, "discountPercent": p.MaxDiscountPercent, "inStock": p.InStock, "stockState": state, "status": p.Status, "variantCount": active, "unitsSold": units, "publishedAt": p.PublishedAt, "isFeatured": p.IsFeatured, "ratingAverage": p.RatingAverage, "reviewCount": p.ReviewCount, "isOnSale": p.IsOnSale, "createdAt": p.CreatedAt}
 }

@@ -20,7 +20,24 @@ func (s *Store) EnsureIndexes(ctx context.Context) error {
 	}
 	var err error
 	models := map[string][]mongo.IndexModel{
-		"products": {{Keys: bson.D{{Key: "variants.sku", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)}, {Keys: bson.D{{Key: "status", Value: 1}, {Key: "category", Value: 1}, {Key: "minPrice", Value: 1}}}},
+		"products": {
+			{Keys: bson.D{{Key: "variants.sku", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)},
+			// The admin lists all statuses by default. Storefront queries pin status to active.
+			{Keys: bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}},
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}},
+			{Keys: bson.D{{Key: "category", Value: 1}, {Key: "status", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}},
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "brandSlug", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}},
+			{Keys: bson.D{{Key: "inStock", Value: 1}, {Key: "status", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}},
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "tags", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetPartialFilterExpression(bson.M{"tags": bson.M{"$exists": true}})},
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "isOnSale", Value: 1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}, Options: options.Index().SetPartialFilterExpression(bson.M{"isOnSale": true})},
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "isFeatured", Value: -1}, {Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}},
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "minPrice", Value: 1}, {Key: "_id", Value: 1}}},
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "category", Value: 1}, {Key: "minPrice", Value: 1}, {Key: "_id", Value: 1}}},
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "ratingAverage", Value: -1}, {Key: "reviewCount", Value: -1}, {Key: "_id", Value: -1}}},
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "stats.unitsSold", Value: -1}, {Key: "_id", Value: -1}}},
+		},
+		"categories":    {{Keys: bson.D{{Key: "parent", Value: 1}, {Key: "isActive", Value: 1}, {Key: "_id", Value: 1}}}},
+		"routine_chats": {{Keys: bson.D{{Key: "owner", Value: 1}, {Key: "updatedAt", Value: -1}, {Key: "_id", Value: -1}}}},
 		"orders": {{Keys: bson.D{{Key: "user", Value: 1}, {Key: "createdAt", Value: -1}}}, {Keys: bson.D{{Key: "status", Value: 1}, {Key: "createdAt", Value: -1}}}, {Keys: bson.D{{Key: "user", Value: 1}, {Key: "checkoutKey", Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"checkoutKey": bson.M{"$type": "string"}})}, {Keys: bson.D{{Key: "payment.providerRef", Value: 1}}},
 			// Shop receipts open by token; sales reports read by the day paid; a
 			// till M-Pesa code is checked against earlier sales.

@@ -16,6 +16,7 @@ import (
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/httpx"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/orders"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/reviews"
+	"github.com/emmac-bebox/emmac-bebox-api/internal/api/routine"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/uploads"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/config"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/repository"
@@ -201,6 +202,7 @@ func (a *App) Router() *gin.Engine {
 	a.cart.Register(v)
 	a.orders.Register(v, a.rateLimit)
 	a.reviews.Register(v, a.rateLimit)
+	routine.Register(v, a.store, a.identity)
 	a.content.Register(v, a.rateLimit)
 	uploads.New(a.cfg).Register(v, a.identity, a.rateLimit)
 	r.NoRoute(func(c *gin.Context) { notFound(c, "Route") })

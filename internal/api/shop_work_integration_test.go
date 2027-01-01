@@ -134,6 +134,12 @@ func TestShopWork(t *testing.T) {
 	if got := list("noCost=true"); fmt.Sprint(got) != "[Oud Mist]" {
 		t.Fatalf("no buying price filter: %v", got)
 	}
+	if got := list("stock=low&noCost=true&ids=" + productID); len(got) != 0 {
+		t.Fatalf("explicit IDs must intersect the stock and cost filters: %v", got)
+	}
+	if got := list("stock=low&noCost=true&ids=" + secondID); fmt.Sprint(got) != "[Oud Mist]" {
+		t.Fatalf("combined stock and cost filters: %v", got)
+	}
 
 	// --- Receive a delivery: stock up, buying price updated, one ledger entry
 	// a line, and a resend applies once.

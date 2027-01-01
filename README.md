@@ -26,6 +26,12 @@ Go REST API for the Emmac beauty and cosmetics store in Kenya. It uses Gin, Mong
 Use Go 1.27.3 and MongoDB as a replica set or sharded cluster (Atlas always is one): stock changes are written in transactions, and the API refuses to start on a standalone server. Copy `.env.example` to `.env` and set `JWT_SECRET`, `MONGODB_URI`, and `DATABASE_NAME`. Redis is optional for local development; rate limiting across multiple API instances requires Redis. R2 credentials are needed only for image uploads.
 
 ```sh
+go run github.com/air-verse/air@v1.68.0
+```
+
+Air rebuilds and restarts the API when you save Go source or change `.env`, `go.mod`, or `go.sum`. Press Ctrl+C to stop it. To run the API without a watcher, use:
+
+```sh
 go run ./cmd/api
 ```
 
@@ -83,7 +89,7 @@ Checkout takes `deliveryOptionId`, `address`, `paymentMethod` (`cod` or `mpesa`)
 
 Set `MPESA_ENV`, `MPESA_CONSUMER_KEY`, `MPESA_CONSUMER_SECRET`, `MPESA_SHORTCODE`, `MPESA_PASSKEY`, `MPESA_TRANSACTION_TYPE`, `MPESA_PARTY_B`, and a random `MPESA_CALLBACK_TOKEN` of at least 32 characters. Set `MPESA_CALLBACK_BASE_URL` to the public HTTPS origin of this API, without a trailing slash. Until the callback URL is set, M-Pesa checkout answers `503`; cash on delivery still works.
 
-For local callback testing, forward port 4000 with ngrok and set `MPESA_CALLBACK_BASE_URL` to the ngrok HTTPS origin. The API sends Daraja a callback URL of `MPESA_CALLBACK_BASE_URL/api/v1/payments/stk/<MPESA_CALLBACK_TOKEN>`. Restart the API after changing `.env`. The callback route does not require a buyer token or API key. Leave `MPESA_CALLBACK_IP_ALLOWLIST` empty with ngrok.
+For local callback testing, forward port 4000 with ngrok and set `MPESA_CALLBACK_BASE_URL` to the ngrok HTTPS origin. The API sends Daraja a callback URL of `MPESA_CALLBACK_BASE_URL/api/v1/payments/stk/<MPESA_CALLBACK_TOKEN>`. Air restarts the API when you save `.env`. If you started the API directly, restart it to load the change. The callback route does not require a buyer token or API key. Leave `MPESA_CALLBACK_IP_ALLOWLIST` empty with ngrok.
 
 The current local `.env` uses the Emmac merchant credentials copied from the Shopi repository and `MPESA_ENV=production`. Once a callback URL is set, a real checkout can send a live prompt and collect money. Use a mock or separately issued sandbox credentials for tests that must not charge anyone. Credentials and the callback token stay in ignored `.env`, never in source control.
 
