@@ -29,7 +29,7 @@ func TestCustomerAccountManagement(t *testing.T) {
 	defer store.Close(context.Background())
 	defer store.Drop(context.Background())
 	r := gin.New()
-	New(cfg, store).Register(r.Group("/api/v1"), func(string, int64, time.Duration) gin.HandlerFunc { return func(c *gin.Context) { c.Next() } })
+	New(cfg, store).Register(r.Group("/api/v1"), func(string, int64, time.Duration) gin.HandlerFunc { return func(c *gin.Context) { c.Next() } }, nil)
 	request := func(method, path, token, body string) (int, map[string]any) {
 		t.Helper()
 		rec := httptest.NewRecorder()

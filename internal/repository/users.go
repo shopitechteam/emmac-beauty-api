@@ -36,9 +36,15 @@ func (r Users) CreateLocal(ctx context.Context, user domain.User) error {
 	return err
 }
 
-func (r Users) AddRefresh(ctx context.Context, id bson.ObjectID, record domain.RefreshRecord) error {
-	_, err := r.store.Collection("users").UpdateByID(ctx, id, bson.M{"$push": bson.M{"refreshTokens": record}})
-	return err
+func (r Users) AddRefresh(ctx context.Context, user domain.User, record domain.RefreshRecord) (bool, error) {
+	filter := bson.M{"_id": user.ID, "status": "active", "sessionVersion": user.SessionVersion}
+	if user.SessionVersion == 0 {
+		delete(filter, "sessionVersion")
+		filter["$or"] = bson.A{bson.M{"sessionVersion": 0}, bson.M{"sessionVersion": bson.M{"$exists": false}}}
+	}
+	update := bson.M{"$push": bson.M{"refreshTokens": bson.M{"$each": bson.A{record}, "$slice": -32}}}
+	result, err := r.store.Collection("users").UpdateOne(ctx, filter, update)
+	return err == nil && result.MatchedCount == 1, err
 }
 
 func (r Users) RemoveRefresh(ctx context.Context, id bson.ObjectID, hash string) (bool, error) {
@@ -88,4 +94,32 @@ func (r Users) CloseAccount(ctx context.Context, id bson.ObjectID) error {
 		"status": "closed", "email": "closed-" + id.Hex() + "@accounts.invalid", "passwordHash": "", "firstName": "", "lastName": "", "phone": "", "addresses": bson.A{}, "refreshTokens": bson.A{}, "updatedAt": time.Now().UTC(),
 	}})
 	return err
+}
+
+func (r Users) ByGoogleSubject(ctx context.Context, subject string) (domain.User, error) {
+	var user domain.User
+	err := r.store.Collection("users").FindOne(ctx, bson.M{"googleSubject": subject}).Decode(&user)
+	return user, err
+}
+
+func (r Users) CreateGoogle(ctx context.Context, user domain.User) error {
+	_, err := r.store.Collection("users").InsertOne(ctx, user)
+	return err
+}
+
+func (r Users) LinkGoogle(ctx context.Context, user domain.User, subject string) (bool, error) {
+	filter := bson.M{"_id": user.ID, "email": user.Email, "status": "active", "passwordHash": user.PasswordHash,
+		"roles": bson.M{"$nin": bson.A{"admin", "attendant"}}, "googleSubject": bson.M{"$exists": false}}
+	update := bson.M{"$set": bson.M{"googleSubject": subject, "emailVerified": true, "updatedAt": time.Now().UTC()}}
+	result, err := r.store.Collection("users").UpdateOne(ctx, filter, update)
+	return err == nil && result.MatchedCount == 1, err
+}
+
+func (r Users) SetGooglePassword(ctx context.Context, user domain.User, hash string) (bool, error) {
+	filter := bson.M{"_id": user.ID, "status": "active", "googleSubject": user.GoogleSubject, "passwordHash": "",
+		"roles": bson.M{"$nin": bson.A{"admin", "attendant"}}}
+	update := bson.M{"$set": bson.M{"passwordHash": hash, "refreshTokens": bson.A{}, "updatedAt": time.Now().UTC()},
+		"$inc": bson.M{"sessionVersion": 1}}
+	result, err := r.store.Collection("users").UpdateOne(ctx, filter, update)
+	return err == nil && result.MatchedCount == 1, err
 }

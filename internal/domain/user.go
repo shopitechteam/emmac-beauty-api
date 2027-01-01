@@ -28,6 +28,7 @@ type User struct {
 	ID             bson.ObjectID   `bson:"_id"`
 	Email          string          `bson:"email"`
 	PasswordHash   string          `bson:"passwordHash"`
+	GoogleSubject  string          `bson:"googleSubject,omitempty"`
 	FirstName      string          `bson:"firstName"`
 	LastName       string          `bson:"lastName"`
 	Phone          string          `bson:"phone"`

@@ -78,7 +78,7 @@ type handler struct {
 	store *repository.Store
 }
 
-func Register(v *gin.RouterGroup, store *repository.Store, identity *auth.Handler) {
+func Register(v *gin.RouterGroup, store *repository.Store, identity *auth.Handler, rateLimit func(string, int64, time.Duration) gin.HandlerFunc) {
 	h := handler{store: store}
 	require := identity.Require()
 	g := v.Group("/routine/chats", func(c *gin.Context) {
@@ -93,11 +93,18 @@ func Register(v *gin.RouterGroup, store *repository.Store, identity *auth.Handle
 		}
 		c.Next()
 	})
+	answerLimit := rateLimit("routine-answer", 18, time.Minute)
 	g.GET("", h.list)
-	g.POST("/claim", h.claim)
-	g.GET("/:id", h.get)
-	g.POST("/:id/import", h.importChat)
-	g.PUT("/:id/turns/:turn", h.saveQuestion)
+	g.POST("/claim", rateLimit("routine-claim", 10, time.Minute), h.claim)
+	g.GET("/:id", func(c *gin.Context) {
+		if c.Query("context") == "latest" {
+			answerLimit(c)
+			return
+		}
+		c.Next()
+	}, h.get)
+	g.POST("/:id/import", rateLimit("routine-import", 60, time.Minute), h.importChat)
+	g.PUT("/:id/turns/:turn", rateLimit("routine-write", 30, time.Minute), h.saveQuestion)
 	g.PATCH("/:id/turns/:turn", h.saveReply)
 }
 

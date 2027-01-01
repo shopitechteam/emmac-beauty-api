@@ -8,7 +8,7 @@ import (
 
 func (a *Handler) Register(v *gin.RouterGroup, rateLimit func(string, int64, time.Duration) gin.HandlerFunc) {
 	g := v.Group("/orders", a.requireAuth())
-	g.POST("", a.placeOrder)
+	g.POST("", rateLimit("checkout", 12, time.Minute), a.placeOrder)
 	g.GET("", a.listOrders(false))
 	g.GET("/:reference", a.getOwnOrder)
 	g.POST("/:reference/cancel", a.cancelOwnOrder)

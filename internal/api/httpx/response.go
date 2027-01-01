@@ -17,7 +17,7 @@ func Failure(c *gin.Context, status int, code, message string) {
 func Bad(c *gin.Context, message string) { Failure(c, 422, "VALIDATION_ERROR", message) }
 
 func Internal(c *gin.Context, err error) {
-	slog.Error("request failed", "error", err, "path", c.Request.URL.Path)
+	slog.Error("request failed", "error", err, "route", c.FullPath())
 	Failure(c, 500, "INTERNAL_SERVER_ERROR", "Internal server error")
 }
 

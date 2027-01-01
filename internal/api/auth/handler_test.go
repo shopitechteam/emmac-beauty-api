@@ -32,7 +32,7 @@ func TestAuthFlow(t *testing.T) {
 	r := gin.New()
 	New(cfg, store).Register(r.Group("/api/v1"), func(string, int64, time.Duration) gin.HandlerFunc {
 		return func(c *gin.Context) { c.Next() }
-	})
+	}, nil)
 	request := func(method, path, token, body string) (int, map[string]any) {
 		t.Helper()
 		rec := httptest.NewRecorder()

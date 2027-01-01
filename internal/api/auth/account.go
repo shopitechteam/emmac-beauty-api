@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+var errSessionChanged = errors.New("account session changed")
+
 func (a *Handler) authResponse(c *gin.Context, u user) (gin.H, error) {
 	now := time.Now().UTC()
 	access, err := a.auth.AccessToken(u.ID.Hex(), u.Email, u.Roles, u.SessionVersion, a.cfg.AccessTTL)
@@ -22,9 +24,12 @@ func (a *Handler) authResponse(c *gin.Context, u user) (gin.H, error) {
 	if err != nil {
 		return nil, err
 	}
-	err = a.store.Users().AddRefresh(c.Request.Context(), u.ID, refreshRecord{TokenHash: service.HashToken(refresh), ExpiresAt: now.Add(a.cfg.RefreshTTL), CreatedAt: now})
+	saved, err := a.store.Users().AddRefresh(c.Request.Context(), u, refreshRecord{TokenHash: service.HashToken(refresh), ExpiresAt: now.Add(a.cfg.RefreshTTL), CreatedAt: now})
 	if err != nil {
 		return nil, err
+	}
+	if !saved {
+		return nil, errSessionChanged
 	}
 	expiresIn := a.cfg.AccessTTLLabel
 	if expiresIn == "" {
@@ -34,10 +39,15 @@ func (a *Handler) authResponse(c *gin.Context, u user) (gin.H, error) {
 }
 func (a *Handler) issue(c *gin.Context, u user, status int) {
 	response, err := a.authResponse(c, u)
+	if errors.Is(err, errSessionChanged) {
+		httpx.Failure(c, 401, "UNAUTHORIZED", "Please sign in again")
+		return
+	}
 	if err != nil {
 		httpx.Internal(c, err)
 		return
 	}
+	c.Header("Cache-Control", "no-store")
 	httpx.Success(c, status, response)
 }
 func (a *Handler) register(c *gin.Context) {
@@ -76,14 +86,22 @@ func (a *Handler) register(c *gin.Context) {
 	}
 	a.issue(c, u, http.StatusCreated)
 }
-func (a *Handler) login(admin bool) gin.HandlerFunc {
+func (a *Handler) login(admin bool, limitAccount accountLimit) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var in authInput
 		if c.ShouldBindJSON(&in) != nil || in.Email == "" || in.Password == "" {
 			httpx.Bad(c, "Email and password are required")
 			return
 		}
-		u, err := a.store.Users().ByEmail(c.Request.Context(), strings.ToLower(strings.TrimSpace(in.Email)))
+		email := strings.ToLower(strings.TrimSpace(in.Email))
+		if len(email) > 254 || len(in.Password) > 128 {
+			httpx.Failure(c, 401, "UNAUTHORIZED", "Invalid email or password")
+			return
+		}
+		if limitAccount != nil && !limitAccount(c, email) {
+			return
+		}
+		u, err := a.store.Users().ByEmail(c.Request.Context(), email)
 		if errors.Is(err, mongo.ErrNoDocuments) {
 			httpx.Failure(c, 401, "UNAUTHORIZED", "Invalid email or password")
 			return

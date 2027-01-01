@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -35,6 +37,7 @@ type App struct {
 	reviews  *reviews.Handler
 	content  *content.Handler
 	redis    *redis.Client
+	limits   rateFallback
 	started  time.Time
 }
 
@@ -53,11 +56,13 @@ func New(ctx context.Context, cfg config.Config) (*App, error) {
 		if cfg.RedisTLS && opts.TLSConfig == nil {
 			opts.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 		}
+		opts.ContextTimeoutEnabled = true
 		a.redis = redis.NewClient(opts)
-		if err := a.redis.Ping(ctx).Err(); err != nil {
-			slog.Warn("Redis unavailable; cache and distributed rate limiting disabled", "error", err)
-			_ = a.redis.Close()
-			a.redis = nil
+		probe, stop := context.WithTimeout(ctx, 250*time.Millisecond)
+		defer stop()
+		if err := a.redis.Ping(probe).Err(); err != nil {
+			slog.Warn("Redis unavailable; rate limits will use local counters until Redis returns", "error", err)
+			a.limits.retryRedisAt.Store(time.Now().Add(5 * time.Second).UnixNano())
 		}
 	}
 	return a, nil
@@ -127,10 +132,11 @@ var failure = httpx.Failure
 var notFound = httpx.NotFound
 var currentUser = auth.CurrentUser
 
-func (a *App) middleware(c *gin.Context) {
+func (a *App) cors(c *gin.Context) {
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("X-Frame-Options", "DENY")
 	c.Header("Referrer-Policy", "no-referrer")
+	c.Writer.Header().Add("Vary", "Origin")
 	origin := c.GetHeader("Origin")
 	if origin != "" {
 		if !a.cfg.CORSOrigins[origin] {
@@ -139,7 +145,7 @@ func (a *App) middleware(c *gin.Context) {
 		}
 		c.Header("Access-Control-Allow-Origin", origin)
 		c.Header("Access-Control-Allow-Credentials", "true")
-		c.Header("Vary", "Origin")
+		c.Header("Access-Control-Expose-Headers", "Retry-After")
 	}
 	if c.Request.Method == http.MethodOptions {
 		c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Cart-Token, X-API-Key, Idempotency-Key")
@@ -148,15 +154,25 @@ func (a *App) middleware(c *gin.Context) {
 		c.Abort()
 		return
 	}
-	callbackPath := "/api/" + a.cfg.Version + "/payments/stk/"
-	if len(a.cfg.APIKeys) > 0 && !strings.HasPrefix(c.Request.URL.Path, "/api/"+a.cfg.Version+"/health") && !strings.HasPrefix(c.Request.URL.Path, callbackPath) {
+	c.Next()
+}
+
+func (a *App) middleware(c *gin.Context) {
+	root := "/api/" + strings.Trim(a.cfg.Version, "/")
+	path, method := c.Request.URL.Path, c.Request.Method
+	health := method == http.MethodGet && (path == root+"/health" || path == root+"/health/ready")
+	callbackToken, callbackPath := strings.CutPrefix(path, root+"/payments/stk/")
+	callback := method == http.MethodPost && callbackPath && callbackToken != "" && !strings.Contains(callbackToken, "/")
+	if len(a.cfg.APIKeys) > 0 && !health && !callback {
 		key := c.GetHeader("X-API-Key")
 		if key == "" {
 			key = c.GetHeader("X-Shopi-API-Key")
 		}
+		presented := sha256.Sum256([]byte(key))
 		ok := false
 		for valid := range a.cfg.APIKeys {
-			if subtle.ConstantTimeCompare([]byte(key), []byte(valid)) == 1 {
+			expected := sha256.Sum256([]byte(valid))
+			if key != "" && subtle.ConstantTimeCompare(presented[:], expected[:]) == 1 {
 				ok = true
 			}
 		}
@@ -185,6 +201,11 @@ func (a *App) Router() *gin.Engine {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	r := gin.New()
+	r.RemoteIPHeaders = []string{"X-Forwarded-For"}
+	if err := r.SetTrustedProxies(a.cfg.TrustedProxyCIDRs); err != nil {
+		// Programmatic config must also fail closed on invalid proxy addresses.
+		_ = r.SetTrustedProxies(nil)
+	}
 	rateMax, rateWindow := a.cfg.RateLimitMax, a.cfg.RateLimitWindow
 	if rateMax == 0 {
 		rateMax = 600
@@ -192,17 +213,21 @@ func (a *App) Router() *gin.Engine {
 	if rateWindow == 0 {
 		rateWindow = time.Minute
 	}
-	r.Use(gin.Recovery(), a.middleware, a.rateLimit("api", rateMax, rateWindow))
+	recoverRequest := gin.CustomRecoveryWithWriter(nil, func(c *gin.Context, _ any) {
+		slog.Error("request panic", "method", c.Request.Method, "route", c.FullPath(), "stack", string(debug.Stack()))
+		failure(c, 500, "INTERNAL_SERVER_ERROR", "Internal server error")
+	})
+	r.Use(recoverRequest, a.cors, a.rateLimit("api", rateMax, rateWindow), a.middleware)
 	v := r.Group("/api/" + strings.Trim(a.cfg.Version, "/"))
 	v.GET("/health", func(c *gin.Context) { success(c, 200, gin.H{"status": "ok"}) })
 	v.GET("/health/ready", a.ready)
-	a.identity.Register(v, a.rateLimit)
+	a.identity.Register(v, a.rateLimit, a.loginAccountLimit)
 	a.identity.RegisterAdmin(v)
 	a.catalog.Register(v)
 	a.cart.Register(v)
 	a.orders.Register(v, a.rateLimit)
 	a.reviews.Register(v, a.rateLimit)
-	routine.Register(v, a.store, a.identity)
+	routine.Register(v, a.store, a.identity, a.rateLimit)
 	a.content.Register(v, a.rateLimit)
 	uploads.New(a.cfg).Register(v, a.identity, a.rateLimit)
 	r.NoRoute(func(c *gin.Context) { notFound(c, "Route") })

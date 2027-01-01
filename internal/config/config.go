@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -20,11 +21,13 @@ type Config struct {
 	RedisURL          string
 	RedisTLS          bool
 	JWTSecret         string
+	GoogleClientID    string
 	AccessTTL         time.Duration
 	AccessTTLLabel    string
 	RefreshTTL        time.Duration
 	BcryptCost        int
 	CORSOrigins       map[string]bool
+	TrustedProxyCIDRs []string
 	APIKeys           map[string]bool
 	BodyLimit         int64
 	RateLimitMax      int64
@@ -94,8 +97,20 @@ func LoadConfig() (Config, error) {
 		return Config{}, errors.New("invalid RATE_LIMIT_MAX")
 	}
 	rateWindow, err := strconv.ParseInt(get("RATE_LIMIT_WINDOW_SECONDS", "60"), 10, 64)
-	if err != nil || rateWindow < 1 {
+	if err != nil || rateWindow < 1 || rateWindow > 86400 {
 		return Config{}, errors.New("invalid RATE_LIMIT_WINDOW_SECONDS")
+	}
+	var trustedProxies []string
+	for proxy := range splitSet(os.Getenv("TRUSTED_PROXY_CIDRS")) {
+		if addr, err := netip.ParseAddr(proxy); err == nil && addr.Zone() == "" {
+			trustedProxies = append(trustedProxies, addr.Unmap().String())
+			continue
+		}
+		prefix, err := netip.ParsePrefix(proxy)
+		if err != nil || prefix.Bits() == 0 || prefix.Addr().Is4In6() {
+			return Config{}, errors.New("invalid TRUSTED_PROXY_CIDRS entry")
+		}
+		trustedProxies = append(trustedProxies, prefix.Masked().String())
 	}
 	mpesaEnv := get("MPESA_ENV", "sandbox")
 	if mpesaEnv != "sandbox" && mpesaEnv != "production" {
@@ -126,11 +141,13 @@ func LoadConfig() (Config, error) {
 		RedisURL:          get("REDIS_URL", "redis://127.0.0.1:6379"),
 		RedisTLS:          os.Getenv("REDIS_TLS") == "true",
 		JWTSecret:         secret,
+		GoogleClientID:    strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")),
 		AccessTTL:         access,
 		AccessTTLLabel:    get("JWT_ACCESS_EXPIRES_IN", "15m"),
 		RefreshTTL:        refresh,
 		BcryptCost:        cost,
 		CORSOrigins:       splitSet(os.Getenv("CORS_ORIGIN")),
+		TrustedProxyCIDRs: trustedProxies,
 		APIKeys:           splitSet(os.Getenv("API_KEYS")),
 		BodyLimit:         bodyLimit,
 		RateLimitMax:      rateMax,

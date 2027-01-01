@@ -37,6 +37,14 @@ go run ./cmd/api
 
 The default address is `0.0.0.0:4000`. `GET /api/v1/health` checks liveness; `GET /api/v1/health/ready` reports MongoDB and Redis status.
 
+## Request limits and API access
+
+The API limits requests by client IP and applies tighter limits to sign-in, account changes, checkout, and Skin Guide requests. Password sign-in also limits attempts against the same normalized email across IPs. Redis shares counters between instances. During an outage each API instance enforces bounded local counters, so requests are still limited. A throttled response returns `429` with `Retry-After`.
+
+Behind a reverse proxy, set `TRUSTED_PROXY_CIDRS` to the addresses of proxies you control that sanitize `X-Forwarded-For`. Leave it empty for a directly exposed service. A Next.js storefront can forward a single client IP by setting `TRUSTED_CLIENT_IP_HEADER` to a header that its own edge proxy always overwrites. Without verified forwarding the API groups proxy traffic by its immediate peer.
+
+`API_KEYS` is an optional shared gate for server clients. An API key does not replace user authentication. The storefront and the admin both call the API through their own Next.js server, which adds the key. Set a matching `EMMAC_API_KEY` in both deployments, and never expose it through a `NEXT_PUBLIC_` variable. Generate a key with `openssl rand -hex 32`. To rotate it, list the old and new keys together in `API_KEYS`, update the clients, then remove the old one. Health checks and M-Pesa callbacks keep their dedicated access rules.
+
 To create the first admin, set `ADMIN_EMAIL` and `ADMIN_PASSWORD`, then run:
 
 ```sh

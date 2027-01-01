@@ -20,6 +20,7 @@ func (s *Store) EnsureIndexes(ctx context.Context) error {
 	}
 	var err error
 	models := map[string][]mongo.IndexModel{
+		"users": {{Keys: bson.D{{Key: "googleSubject", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)}},
 		"products": {
 			{Keys: bson.D{{Key: "variants.sku", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)},
 			// The admin lists all statuses by default. Storefront queries pin status to active.
