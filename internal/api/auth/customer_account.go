@@ -1,7 +1,10 @@
 package auth
 
 import (
+	"context"
+	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/httpx"
@@ -10,6 +13,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
+
+// maxAddresses is how many delivery addresses one customer can save.
+const maxAddresses = 10
 
 type profileInput struct {
 	FirstName string `json:"firstName"`
@@ -142,6 +148,60 @@ func normalizeAddress(in addressInput) (domain.SavedAddress, bool) {
 	return address, valid && address.Label != "" && address.FirstName != "" && address.LastName != "" && address.AddressLine != "" && address.Town != "" && address.County != ""
 }
 
+// findAddress returns the index of the saved address with the same recipient,
+// phone and place, ignoring case, spacing and the label, or -1.
+func findAddress(addresses []domain.SavedAddress, address domain.SavedAddress) int {
+	key := func(s domain.SavedAddress) string {
+		parts := []string{s.FirstName, s.LastName, s.Phone, s.AddressLine, s.Town, s.County}
+		for i, part := range parts {
+			parts[i] = strings.ToLower(strings.Join(strings.Fields(part), " "))
+		}
+		return strings.Join(parts, "\n")
+	}
+	want := key(address)
+	return slices.IndexFunc(addresses, func(saved domain.SavedAddress) bool { return key(saved) == want })
+}
+
+// RememberAddress adds an address used at checkout to the customer's saved
+// addresses. It becomes the default only when they have none. An address that
+// is already saved is not added again, and a full address book is left alone.
+func (a *Handler) RememberAddress(ctx context.Context, userID bson.ObjectID, used bson.M) error {
+	field := func(name string) string { return httpx.StringValue(used[name]) }
+	label := []rune(strings.TrimSpace(field("town")))
+	address, valid := normalizeAddress(addressInput{
+		Label: string(label[:min(len(label), 40)]), FirstName: field("firstName"), LastName: field("lastName"),
+		Phone: field("phone"), AddressLine: field("addressLine"), Town: field("town"), County: field("county"),
+	})
+	if !valid {
+		return nil
+	}
+	address.ID = bson.NewObjectID().Hex()
+	// The write applies only if the account has not changed since it was read.
+	for range 3 {
+		u, err := a.store.Users().ActiveByID(ctx, userID)
+		if err != nil {
+			return err
+		}
+		index := findAddress(u.Addresses, address)
+		hasDefault := slices.ContainsFunc(u.Addresses, func(saved domain.SavedAddress) bool { return saved.IsDefault })
+		switch {
+		case index >= 0 && hasDefault:
+			return nil
+		case index >= 0:
+			u.Addresses[index].IsDefault = true
+		case len(u.Addresses) >= maxAddresses:
+			return nil
+		default:
+			address.IsDefault = !hasDefault
+			u.Addresses = append(u.Addresses, address)
+		}
+		if saved, err := a.store.Users().ReplaceAddresses(ctx, u.ID, u.UpdatedAt, u.Addresses); err != nil || saved {
+			return err
+		}
+	}
+	return errors.New("the account kept changing while its address was saved")
+}
+
 func (a *Handler) listAddresses(c *gin.Context) {
 	addresses := CurrentUser(c).Addresses
 	if addresses == nil {
@@ -175,7 +235,12 @@ func (a *Handler) createAddress(c *gin.Context) {
 		return
 	}
 	u := CurrentUser(c)
-	if len(u.Addresses) >= 10 {
+	// Saving the same address again updates it instead of adding a copy.
+	if index := findAddress(u.Addresses, address); index >= 0 {
+		a.replaceAddress(c, u, index, address)
+		return
+	}
+	if len(u.Addresses) >= maxAddresses {
 		httpx.Bad(c, "You can save up to 10 addresses")
 		return
 	}
@@ -216,6 +281,12 @@ func (a *Handler) updateAddress(c *gin.Context) {
 		httpx.NotFound(c, "Address")
 		return
 	}
+	a.replaceAddress(c, u, index, address)
+}
+
+// replaceAddress stores new details for one saved address. The default address
+// stays the default.
+func (a *Handler) replaceAddress(c *gin.Context, u user, index int, address domain.SavedAddress) {
 	address.ID = u.Addresses[index].ID
 	address.IsDefault = address.IsDefault || u.Addresses[index].IsDefault
 	if address.IsDefault {

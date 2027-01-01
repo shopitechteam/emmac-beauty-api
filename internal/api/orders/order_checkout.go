@@ -189,6 +189,10 @@ func (a *Handler) placeOrder(c *gin.Context) {
 		return
 	}
 	a.recordSale(checkoutCtx, items, false)
+	// A convenience for next time: the order stands even if this fails.
+	if err := a.identity.RememberAddress(checkoutCtx, o.User, in.Address); err != nil {
+		slog.Error("saving the checkout address", "order", o.Reference, "error", err)
+	}
 	if in.PaymentMethod == "mpesa" {
 		if o, err = a.promptPayment(checkoutCtx, o, in.MpesaPhone, "checkout"); err != nil {
 			internal(c, err)
