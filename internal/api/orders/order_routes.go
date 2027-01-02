@@ -11,6 +11,7 @@ func (a *Handler) Register(v *gin.RouterGroup, rateLimit func(string, int64, tim
 	g.POST("", rateLimit("checkout", 12, time.Minute), a.placeOrder)
 	g.GET("", a.listOrders(false))
 	g.GET("/:reference", a.getOwnOrder)
+	g.GET("/:reference/receipt", rateLimit("receipt", 60, time.Minute), a.downloadReceipt)
 	g.POST("/:reference/cancel", a.cancelOwnOrder)
 	g.POST("/:reference/payment/verify", rateLimit("payment-verify", 5, time.Minute), a.verifyOwnPayment)
 	// Attendants run orders day to day; settling payments and refunds, and

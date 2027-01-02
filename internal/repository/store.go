@@ -66,6 +66,11 @@ func (s *Store) WithTransaction(ctx context.Context, fn func(ctx context.Context
 	return err
 }
 
+// Watch follows changes to every collection of the database.
+func (s *Store) Watch(ctx context.Context, pipeline mongo.Pipeline) (*mongo.ChangeStream, error) {
+	return s.db.Watch(ctx, pipeline)
+}
+
 func (s *Store) Collection(name string) *mongo.Collection { return s.db.Collection(name) }
 func (s *Store) Ping(ctx context.Context) error           { return s.client.Ping(ctx, nil) }
 func (s *Store) Close(ctx context.Context) error          { return s.client.Disconnect(ctx) }

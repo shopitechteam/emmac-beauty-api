@@ -16,6 +16,7 @@ import (
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/auth"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/httpx"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/repository"
+	"github.com/emmac-bebox/emmac-bebox-api/internal/service"
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -42,9 +43,13 @@ type conversation struct {
 }
 
 type turn struct {
-	ID    string `bson:"id" json:"id"`
-	Text  string `bson:"text" json:"text"`
-	Reply *reply `bson:"reply,omitempty" json:"reply,omitempty"`
+	ID   string `bson:"id" json:"id"`
+	Text string `bson:"text" json:"text"`
+	// PhotoKey is where the photo sent with the question is stored. Clients
+	// only learn that there is one, and read it through getPhoto.
+	PhotoKey string `bson:"photoKey,omitempty" json:"-"`
+	Photo    bool   `bson:"-" json:"photo,omitempty"`
+	Reply    *reply `bson:"reply,omitempty" json:"reply,omitempty"`
 }
 
 type product struct {
@@ -75,11 +80,12 @@ type reply struct {
 }
 
 type handler struct {
-	store *repository.Store
+	store  *repository.Store
+	photos service.PrivatePhotos
 }
 
-func Register(v *gin.RouterGroup, store *repository.Store, identity *auth.Handler, rateLimit func(string, int64, time.Duration) gin.HandlerFunc) {
-	h := handler{store: store}
+func Register(v *gin.RouterGroup, store *repository.Store, photos service.PrivatePhotos, identity *auth.Handler, rateLimit func(string, int64, time.Duration) gin.HandlerFunc) {
+	h := handler{store: store, photos: photos}
 	require := identity.Require()
 	g := v.Group("/routine/chats", func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
@@ -88,7 +94,7 @@ func Register(v *gin.RouterGroup, store *repository.Store, identity *auth.Handle
 			return
 		}
 		if guestOwner(c) == "" {
-			httpx.Failure(c, http.StatusUnauthorized, "UNAUTHORIZED", "Open the skin guide to start a session")
+			httpx.Failure(c, http.StatusUnauthorized, "UNAUTHORIZED", "Open the Beauty Advisor to start a session")
 			return
 		}
 		c.Next()
@@ -106,6 +112,8 @@ func Register(v *gin.RouterGroup, store *repository.Store, identity *auth.Handle
 	g.POST("/:id/import", rateLimit("routine-import", 60, time.Minute), h.importChat)
 	g.PUT("/:id/turns/:turn", rateLimit("routine-write", 30, time.Minute), h.saveQuestion)
 	g.PATCH("/:id/turns/:turn", h.saveReply)
+	g.GET("/:id/turns/:turn/photo", h.getPhoto)
+	g.DELETE("/:id/turns/:turn/photo", h.deletePhoto)
 }
 
 func guestOwner(c *gin.Context) string {
@@ -203,6 +211,9 @@ func writeChat(c *gin.Context, chat conversation, err error) {
 	case err != nil:
 		httpx.Internal(c, err)
 	default:
+		for i := range chat.Turns {
+			chat.Turns[i].Photo = chat.Turns[i].PhotoKey != ""
+		}
 		httpx.Success(c, http.StatusOK, chat)
 	}
 }
@@ -225,6 +236,16 @@ func makeTitle(text string) string {
 	return string(title[:min(80, len(title))])
 }
 
+// asked reports whether the chat already holds this question.
+func asked(chat conversation, entry turn) bool {
+	for _, saved := range chat.Turns {
+		if saved.ID == entry.ID && saved.Text == entry.Text {
+			return true
+		}
+	}
+	return false
+}
+
 func (h handler) saveQuestion(c *gin.Context) {
 	filter, ok := record(c)
 	if !ok {
@@ -235,6 +256,7 @@ func (h handler) saveQuestion(c *gin.Context) {
 		Text     string `json:"text"`
 		Audience string `json:"audience"`
 		Create   bool   `json:"create"`
+		Photo    string `json:"photo"` // base64 JPEG, optional
 	}
 	if c.ShouldBindJSON(&input) != nil || !turnID.MatchString(id) || !validText(input.Text) || !validAudience(input.Audience) {
 		httpx.Bad(c, "Enter a question of up to 800 characters")
@@ -243,6 +265,36 @@ func (h handler) saveQuestion(c *gin.Context) {
 	entry := turn{ID: id, Text: strings.TrimSpace(input.Text)}
 	now := time.Now().UTC()
 	ctx := c.Request.Context()
+	keep := func(conversation) {}
+	if input.Photo != "" {
+		data, ok := decodePhoto(input.Photo)
+		if !ok {
+			httpx.Bad(c, "This photo could not be used. Try another one")
+			return
+		}
+		// A repeated request must not upload the photo twice.
+		if chat, err := h.read(c, filter); err == nil && asked(chat, entry) {
+			writeChat(c, chat, nil)
+			return
+		}
+		key, err := h.photos.Save(ctx, "advisor", data)
+		if err != nil {
+			photoUnavailable(c, err)
+			return
+		}
+		entry.PhotoKey = key
+		kept := false
+		defer func() {
+			if !kept {
+				h.forget(ctx, key)
+			}
+		}()
+		keep = func(chat conversation) {
+			for _, t := range chat.Turns {
+				kept = kept || t.PhotoKey == key
+			}
+		}
+	}
 	lastSlot := "turns." + strconv.Itoa(maxTurns-1)
 	match := bson.M{"_id": filter["_id"], "owner": filter["owner"], "pending": bson.M{"$exists": false}, "turns.id": bson.M{"$ne": id}, lastSlot: bson.M{"$exists": false}}
 	update := bson.M{"$push": bson.M{"turns": entry}, "$set": bson.M{"pending": id, "updatedAt": now}}
@@ -260,11 +312,10 @@ func (h handler) saveQuestion(c *gin.Context) {
 	}
 	chat, err := h.read(c, filter)
 	if err == nil {
-		for _, saved := range chat.Turns {
-			if saved.ID == id && saved.Text == entry.Text {
-				writeChat(c, chat, nil)
-				return
-			}
+		keep(chat)
+		if asked(chat, entry) {
+			writeChat(c, chat, nil)
+			return
 		}
 		if len(chat.Turns) >= maxTurns {
 			httpx.Failure(c, http.StatusConflict, "CHAT_FULL", "This conversation is full. Start a new chat to continue")
@@ -310,7 +361,7 @@ func (h handler) saveReply(c *gin.Context) {
 	var in reply
 	id := c.Param("turn")
 	if c.ShouldBindJSON(&in) != nil || !turnID.MatchString(id) || !validateReply(&in) {
-		httpx.Bad(c, "Invalid skin guide reply")
+		httpx.Bad(c, "Invalid advisor reply")
 		return
 	}
 	match := bson.M{"_id": filter["_id"], "owner": filter["owner"], "pending": id, "turns.id": id}

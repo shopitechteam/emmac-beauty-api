@@ -40,8 +40,8 @@ func TestPublicProductSearch(t *testing.T) {
 	}
 	now := time.Now()
 	_, err = a.store.Collection("products").InsertMany(context.Background(), []any{
-		bson.M{"_id": productID, "name": "Glow Serum", "slug": "glow-serum", "description": "Hydrating formula", "brand": "Emmac", "brandSlug": "emmac", "category": childID, "status": "active", "inStock": true, "isOnSale": true, "ratingAverage": 4.5, "reviewCount": 2, "minPrice": 500, "maxPrice": 500, "createdAt": now, "tags": bson.A{"face-care"},
-			"variants": bson.A{bson.M{"_id": variantID, "isActive": true, "stock": 2, "lowStockThreshold": 3, "price": 500, "compareAtPrice": 600, "imageKeys": bson.A{"serum.jpg"}, "attributes": bson.A{bson.M{"name": "Size", "value": "30ml"}}}}},
+		bson.M{"_id": productID, "name": "Glow Serum", "slug": "glow-serum", "description": "Hydrating formula", "brand": "Emmac", "brandSlug": "emmac", "category": childID, "status": "active", "inStock": true, "isOnSale": true, "ratingAverage": 4.5, "reviewCount": 2, "minPrice": 500, "maxPrice": 500, "createdAt": now, "updatedAt": now, "tags": bson.A{"face-care"},
+			"variants": bson.A{bson.M{"_id": variantID, "isActive": true, "stock": 2, "lowStockThreshold": 3, "costPrice": 300, "barcode": "4006381333931", "price": 500, "compareAtPrice": 600, "imageKeys": bson.A{"serum.jpg"}, "attributes": bson.A{bson.M{"name": "Size", "value": "30ml"}}}}},
 		bson.M{"_id": otherProduct, "name": "Rose Mist", "slug": "rose-mist", "brand": "Legacy Beauty", "category": otherCategory, "status": "active", "minPrice": 500, "createdAt": now},
 		bson.M{"name": "Unpublished Serum", "slug": "unpublished-serum", "brand": "Draft", "category": childID, "status": "draft", "inStock": true, "minPrice": 1000},
 	})
@@ -110,7 +110,24 @@ func TestPublicProductSearch(t *testing.T) {
 		t.Fatalf("NaN rating: status %d, body %s", rec.Code, rec.Body.String())
 	}
 
-	rec := request("/api/v1/products/facets")
+	// The full view carries what the product page shows, and nothing for staff only.
+	rec := request("/api/v1/products?view=detail&q=serum")
+	body := rec.Body.String()
+	for _, want := range []string{`"description":"Hydrating formula"`, `"gtin":"4006381333931"`, `"total":1`, `"updatedAt":"` + now.UTC().Format("2006-01-02")} {
+		if rec.Code != 200 || !strings.Contains(body, want) {
+			t.Fatalf("view=detail: status %d, %s missing from %s", rec.Code, want, body)
+		}
+	}
+	for _, private := range []string{"costPrice", "barcode", "reserved", "unpublished"} {
+		if strings.Contains(body, private) {
+			t.Fatalf("view=detail leaks %s: %s", private, body)
+		}
+	}
+	if body := request("/api/v1/products?q=serum").Body.String(); !strings.Contains(body, `"updatedAt":"`+now.UTC().Format("2006-01-02")) || strings.Contains(body, "gtin") {
+		t.Fatalf("product card: %s", body)
+	}
+
+	rec = request("/api/v1/products/facets")
 	var facets struct {
 		Data struct {
 			Total  int            `json:"total"`

@@ -44,16 +44,29 @@ func (s *Store) EnsureIndexes(ctx context.Context) error {
 			// till M-Pesa code is checked against earlier sales.
 			{Keys: bson.D{{Key: "receiptToken", Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"receiptToken": bson.M{"$type": "string"}})},
 			{Keys: bson.D{{Key: "payment.paidAt", Value: -1}}},
+			{Keys: bson.D{{Key: "updatedAt", Value: -1}}},
 			{Keys: bson.D{{Key: "payment.receipt", Value: 1}}}},
 		// The unique key makes each stock movement apply at most once.
 		"stock_deliveries":    {{Keys: bson.D{{Key: "key", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: bson.D{{Key: "receivedAt", Value: -1}}}, {Keys: bson.D{{Key: "lines.variant", Value: 1}, {Key: "receivedAt", Value: -1}}}},
 		"stock_counts":        {{Keys: bson.D{{Key: "key", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: bson.D{{Key: "countedAt", Value: -1}}}},
 		"expenses":            {{Keys: bson.D{{Key: "date", Value: -1}, {Key: "createdAt", Value: -1}}}},
-		"inventory_movements": {{Keys: bson.D{{Key: "key", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: bson.D{{Key: "product", Value: 1}, {Key: "at", Value: -1}}}},
+		"inventory_movements": {{Keys: bson.D{{Key: "key", Value: 1}}, Options: options.Index().SetUnique(true)}, {Keys: bson.D{{Key: "product", Value: 1}, {Key: "at", Value: -1}}}, {Keys: bson.D{{Key: "at", Value: -1}}}},
 		"carts":               {{Keys: bson.D{{Key: "user", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)}, {Keys: bson.D{{Key: "token", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)}, {Keys: bson.D{{Key: "expiresAt", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(0)}},
-		"banners":             {{Keys: bson.D{{Key: "placement", Value: 1}, {Key: "position", Value: 1}}}},
-		"subscribers":         {{Keys: bson.D{{Key: "unsubscribeToken", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)}, {Keys: bson.D{{Key: "isActive", Value: 1}, {Key: "subscribedAt", Value: -1}}}},
-		"reviews":             {{Keys: bson.D{{Key: "status", Value: 1}, {Key: "createdAt", Value: -1}}}, {Keys: bson.D{{Key: "product", Value: 1}, {Key: "status", Value: 1}, {Key: "createdAt", Value: -1}}}, {Keys: bson.D{{Key: "product", Value: 1}, {Key: "status", Value: 1}, {Key: "helpfulScore", Value: -1}}}, {Keys: bson.D{{Key: "product", Value: 1}, {Key: "user", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		// The unique keys make each event announced, and each message queued, once.
+		"notifications": {{Keys: bson.D{{Key: "key", Value: 1}}, Options: options.Index().SetUnique(true)},
+			{Keys: bson.D{{Key: "user", Value: 1}, {Key: "createdAt", Value: -1}}},
+			{Keys: bson.D{{Key: "audience", Value: 1}, {Key: "createdAt", Value: -1}}},
+			{Keys: bson.D{{Key: "createdAt", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(180 * 24 * 60 * 60)}},
+		"notification_deliveries": {{Keys: bson.D{{Key: "key", Value: 1}}, Options: options.Index().SetUnique(true)},
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "nextAttemptAt", Value: 1}}},
+			{Keys: bson.D{{Key: "user", Value: 1}}},
+			{Keys: bson.D{{Key: "createdAt", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(90 * 24 * 60 * 60)}},
+		"stock_alerts": {{Keys: bson.D{{Key: "user", Value: 1}, {Key: "variant", Value: 1}}, Options: options.Index().SetUnique(true).SetPartialFilterExpression(bson.M{"status": "waiting"})},
+			{Keys: bson.D{{Key: "product", Value: 1}, {Key: "status", Value: 1}, {Key: "createdAt", Value: 1}}},
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "variant", Value: 1}}}},
+		"banners":     {{Keys: bson.D{{Key: "placement", Value: 1}, {Key: "position", Value: 1}}}},
+		"subscribers": {{Keys: bson.D{{Key: "unsubscribeToken", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)}, {Keys: bson.D{{Key: "isActive", Value: 1}, {Key: "subscribedAt", Value: -1}}}},
+		"reviews":     {{Keys: bson.D{{Key: "status", Value: 1}, {Key: "createdAt", Value: -1}}}, {Keys: bson.D{{Key: "product", Value: 1}, {Key: "status", Value: 1}, {Key: "createdAt", Value: -1}}}, {Keys: bson.D{{Key: "product", Value: 1}, {Key: "status", Value: 1}, {Key: "helpfulScore", Value: -1}}}, {Keys: bson.D{{Key: "product", Value: 1}, {Key: "user", Value: 1}}, Options: options.Index().SetUnique(true)}},
 	}
 	for name, indexes := range models {
 		if _, err = s.Collection(name).Indexes().CreateMany(ctx, indexes); err != nil {

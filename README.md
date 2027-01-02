@@ -85,13 +85,44 @@ Databases that had orders before the ledger need `go run ./cmd/migrate inventory
 | `/admin/reviews` | Review moderation queue and status changes |
 | `/admin/uploads/sign` | Presigned R2 image uploads |
 
+`GET /products?view=detail` lists products with everything the product page shows (description, options, stock), up to 100 at a time. The storefront builds its Google Merchant Center feed from it. An option's `gtin` is its barcode when that is a valid manufacturer code; codes the shop printed itself are never published as one. Product cards include `updatedAt`, which the storefront's sitemap uses.
+
 Review lists accept `page`, `limit`, `sort` (`recent`, `oldest`, `helpful`, `rating_high`, `rating_low`), `rating` (1–5), `verifiedOnly`, and `withPhotos`. `GET /reviews/product/:productId/eligibility` reports whether the signed-in shopper can submit a review. Paid or fulfilled purchases publish immediately; other submissions enter the admin queue. Staff can list pending reviews with `GET /admin/reviews?status=pending` and approve or reject one with `PATCH /admin/reviews/:id/status` using `{"status":"published"}` or `{"status":"rejected"}`. Published reviews update the product's average rating and review count.
 
-Authenticated buyers can update their name and Kenyan phone with `PATCH /auth/me`, change their password with `POST /auth/password` (`currentPassword`, `newPassword`), and manage up to 10 delivery addresses through `GET`/`POST /auth/addresses` and `PATCH`/`DELETE /auth/addresses/:id`. Adding an address that is already saved (same recipient, phone and place) updates it and returns `200` instead of adding a copy. Placing an order also saves its address, labelled with the town, unless it is already saved or the address book is full. It becomes the default only when the customer has no default. A password change revokes existing sessions. `DELETE /auth/me` requires the password and rejects closure while an order is active. Closure removes profile details and saved addresses, revokes sessions, and keeps past order records for fulfilment and accounting.
+`GET /orders` lists the signed-in shopper's own orders. `status` takes one status or several separated by commas (`pending,processing`), and `paymentStatus` one payment status. Both also work on `GET /admin/orders`.
+
+Authenticated buyers can update their name and Kenyan phone with `PATCH /auth/me`, change their password with `POST /auth/password` (`currentPassword`, `newPassword`), and manage up to 10 delivery addresses through `GET`/`POST /auth/addresses` and `PATCH`/`DELETE /auth/addresses/:id`. Adding an address that is already saved (same recipient, phone and place) updates it and returns `200` instead of adding a copy. Placing an order also saves its address, labelled with the town, unless it is already saved or the address book is full. It becomes the default only when the customer has no default. A password change revokes existing sessions. `DELETE /auth/me` requires the password and rejects closure while an order is active. Closure removes profile details, saved addresses, and Beauty Advisor chats with their photos, revokes sessions, and keeps past order records for fulfilment and accounting.
+
+### Beauty Advisor photos
+
+`PUT /routine/chats/:id/turns/:turn` accepts an optional `photo`, a base64 JPEG up to 2000 pixels a side; the whole request must fit `BODY_LIMIT`. It is stored in the bucket named by `R2_PRIVATE_BUCKET`, which must have no public address. Leave the variable empty to switch photos off. Only the chat's owner can read or delete it, with `GET`/`DELETE /routine/chats/:id/turns/:turn/photo`. Chats show `photo: true` and never the storage key.
 
 The frontend must send `Authorization: Bearer <access token>` and a unique `Idempotency-Key` header on `POST /api/v1/orders`. Keep the same key when retrying the *same* checkout. The key must be 8–128 characters from letters, numbers, `.`, `_`, `:`, and `-`. A repeated key returns the original order without sending another STK prompt or reserving stock again. Generate a new key for a new checkout.
 
 Checkout takes `deliveryOptionId`, `address`, `paymentMethod` (`cod` or `mpesa`), and `mpesaPhone` for M-Pesa. The API normalizes Kenyan phone numbers and stores amounts in whole KES. The response includes the order and a payment acknowledgement. An accepted STK prompt leaves payment `pending`; it does **not** mean the buyer has paid. Show the order status and use the payment verification endpoint to refresh it.
+
+## Notifications
+
+Customers hear about their orders and about sold-out items they asked for. Staff hear about new orders, cancellations, payments to check, and items that sell out. Every notification is kept in the app. Email and SMS are added when they are set up and the customer has not turned them off.
+
+How it works:
+
+1. Each API process watches MongoDB for changes to orders and stock (`internal/notify`). It therefore needs a replica set, which Atlas provides. A check every minute covers anything missed during a restart.
+2. Each event is recorded once under a unique key, in one transaction with its email and SMS, however many API processes are running.
+3. Browsers receive events over a server-sent event stream (`GET /notifications/stream`, and `/admin/notifications/stream` for staff), passed through each Next.js server so the API key and tokens stay there.
+4. Emails that fail are tried again for several hours. An SMS that may already have been accepted is never sent again automatically, because a duplicate costs money. The owner can resend one from Notifications → Messages sent in the admin.
+
+Nothing that happened before the first start, or more than 24 hours ago, is announced. Till sales are not announced.
+
+To send email, set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` and `EMAIL_FROM`. To send SMS, set `AFRICASTALKING_USERNAME` and `AFRICASTALKING_API_KEY`, and `AFRICASTALKING_SENDER_ID` if you have an approved sender name. Set `STOREFRONT_URL` to the public storefront origin so that links in messages work. Restart the API after changing them.
+
+SMS is sent only when an item is back in stock, an order is sent or ready to collect, staff cancel an order, or a delivery attempt fails.
+
+A reverse proxy in front of the API or either Next.js server must not buffer the stream. It must also allow a response to stay open for 10 minutes; a shorter limit only makes the browser reconnect more often.
+
+## Receipts
+
+`GET /orders/:reference/receipt` gives the signed-in customer a PDF of their own order. It is a receipt once the order is paid, and an order confirmation while a pickup order waits to be paid at the shop. An order that was never paid answers `409 NOT_PAID`. The order's `document` field tells a client which one is available. Till sales keep their receipt page at `/receipts/:token`. Neither is a KRA eTIMS tax invoice.
 
 ## M-Pesa setup
 

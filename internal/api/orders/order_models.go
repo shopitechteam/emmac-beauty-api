@@ -242,7 +242,7 @@ func (o Order) public() gin.H {
 	}
 	delivery := o.Delivery
 	delivery.Attempts = httpx.NonNil(delivery.Attempts)
-	return gin.H{"id": o.ID.Hex(), "reference": o.Reference, "status": o.Status, "items": items, "totals": o.Totals, "delivery": delivery, "payment": payment, "timeline": httpx.NonNil(o.Timeline), "returns": returns, "refundDue": o.RefundDue, "cancelledAt": o.CancelledAt, "cancellationReason": o.CancellationReason, "createdAt": o.CreatedAt, "updatedAt": o.UpdatedAt}
+	return gin.H{"id": o.ID.Hex(), "reference": o.Reference, "status": o.Status, "items": items, "totals": o.Totals, "delivery": delivery, "payment": payment, "timeline": httpx.NonNil(o.Timeline), "returns": returns, "document": o.document(), "refundDue": o.RefundDue, "cancelledAt": o.CancelledAt, "cancellationReason": o.CancellationReason, "createdAt": o.CreatedAt, "updatedAt": o.UpdatedAt}
 }
 
 // admin adds what staff need to check a payment against the merchant record.
@@ -293,7 +293,11 @@ func (o Order) card() gin.H {
 	if len(o.Items) > 0 {
 		first = o.Items[0]
 	}
-	return gin.H{"id": o.ID.Hex(), "reference": o.Reference, "status": o.Status, "paymentStatus": o.Payment.Status, "paymentMethod": o.Payment.Method, "total": o.Totals.Total, "itemCount": count, "previewImageUrl": first.ImageURL, "previewName": first.Name, "previewBrand": first.Brand, "trackingNumber": o.Delivery.TrackingNumber, "createdAt": o.CreatedAt}
+	tracking := o.Delivery.TrackingNumber
+	if tracking == "" && o.Delivery.Shipment != nil {
+		tracking = o.Delivery.Shipment.TrackingNumber
+	}
+	return gin.H{"id": o.ID.Hex(), "reference": o.Reference, "status": o.Status, "paymentStatus": o.Payment.Status, "paymentMethod": o.Payment.Method, "total": o.Totals.Total, "itemCount": count, "previewImageUrl": first.ImageURL, "previewName": first.Name, "previewBrand": first.Brand, "trackingNumber": tracking, "createdAt": o.CreatedAt}
 }
 
 // adminCard is the order list row staff work from: who, how it reaches them,

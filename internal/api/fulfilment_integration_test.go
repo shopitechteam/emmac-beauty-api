@@ -139,7 +139,25 @@ func TestOrderFulfilment(t *testing.T) {
 	// Cancelling needs a reason from staff; a paid order owes its money back,
 	// and the customer cannot cancel it themselves.
 	act("cancel without reason", 422, "PATCH", second, "/status", `{"status":"cancelled"}`)
+	// The customer's PDF: a confirmation until the money is in, then a receipt.
+	document := func(token string) (int, string, string) {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/v1/orders/"+second.ref+"/receipt", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w.Code, w.Header().Get("Content-Disposition"), w.Body.String()
+	}
+	if status, name, body := document(buyer); status != 200 || !strings.Contains(name, "Emmac-confirmation-"+second.ref+".pdf") || !strings.HasPrefix(body, "%PDF-") {
+		t.Fatalf("confirmation: %d %q", status, name)
+	}
+	if status, _, _ := document(admin); status != 404 {
+		t.Fatalf("someone else's receipt: %d", status)
+	}
 	act("record payment", 200, "POST", second, "/mark-paid", `{"receipt":"CASH-1"}`)
+	if status, name, _ := document(buyer); status != 200 || !strings.Contains(name, "Emmac-receipt-"+second.ref+".pdf") {
+		t.Fatalf("receipt: %d %q", status, name)
+	}
 	if status, res := request("POST", "/api/v1/orders/"+second.ref+"/cancel", buyer, "", `{}`); status != 409 {
 		t.Fatalf("customer cancelling a paid order: %d %v", status, res)
 	}

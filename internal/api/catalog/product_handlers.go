@@ -150,8 +150,11 @@ func (a *Handler) listProducts(admin bool) gin.HandlerFunc {
 			sort = bson.D{{Key: "stats.unitsSold", Value: -1}, {Key: "_id", Value: -1}}
 		}
 		full := admin && c.Query("view") == "full"
+		// What the product page gets, a page at a time: for the storefront's
+		// shopping feed, which would otherwise read every product one by one.
+		detail := !admin && c.Query("view") == "detail"
 		find := options.Find().SetSkip(offset).SetLimit(limit).SetSort(sort)
-		if !full {
+		if !full && !detail {
 			find.SetProjection(productCardFields)
 		}
 		products := a.collection("products")
@@ -172,6 +175,8 @@ func (a *Handler) listProducts(admin bool) gin.HandlerFunc {
 			if full {
 				items = append(items, a.adminProduct(p))
 				listed = append(listed, p)
+			} else if detail {
+				items = append(items, a.publicProduct(p))
 			} else {
 				items = append(items, a.productCard(p))
 			}

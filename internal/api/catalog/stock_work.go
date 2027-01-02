@@ -490,11 +490,12 @@ type reorderRow struct {
 	UnitCost  int     `json:"unitCost,omitempty"`
 	Supplier  string  `json:"supplier"`
 	State     string  `json:"state"`
+	Waiting   int     `json:"waiting"` // customers to tell when it is back in stock
 }
 
 // reorderList is what to buy next: variants that sell and will run out within
 // two weeks at the last 30 days' pace, or are already at their alert level
-// and sold in the last 90 days. The suggested quantity covers 30 days of
+// and sold in the last 90 days or have customers waiting. The suggested quantity covers 30 days of
 // sales (at least back above the alert level). Variants at their alert level
 // that have not sold in 90 days are counted, not listed: reordering them
 // would tie up money.
@@ -560,6 +561,11 @@ func (a *Handler) reorderList(c *gin.Context) {
 		internal(c, err)
 		return
 	}
+	waiting, err := a.waitingCustomers(ctx)
+	if err != nil {
+		internal(c, err)
+		return
+	}
 	seesCosts := auth.SeesCosts(c)
 	rows := []reorderRow{}
 	notSelling, lowTotal := 0, 0
@@ -580,7 +586,7 @@ func (a *Handler) reorderList(c *gin.Context) {
 				daysLeft = &d
 			}
 			runningOut := daysLeft != nil && *daysLeft < 14
-			if !runningOut && !(low && sold90[v.ID] > 0) {
+			if !runningOut && !(low && (sold90[v.ID] > 0 || waiting[v.ID] > 0)) {
 				if low {
 					notSelling++
 				}
@@ -590,6 +596,7 @@ func (a *Handler) reorderList(c *gin.Context) {
 			if floor := v.LowStockThreshold + 1; target < floor {
 				target = floor
 			}
+			target = max(target, waiting[v.ID])
 			suggest := target - v.Stock
 			if suggest < 1 {
 				suggest = 1
@@ -599,7 +606,7 @@ func (a *Handler) reorderList(c *gin.Context) {
 			if len(v.ImageKeys) > 0 {
 				image = a.mediaURL(v.ImageKeys[0])
 			}
-			row := reorderRow{ProductID: p.ID.Hex(), VariantID: v.ID.Hex(), Name: p.Name, Label: label, Brand: p.Brand, SKU: v.SKU, ImageURL: image, Stock: v.Stock, Reserved: v.Reserved, Sold30: sold30[v.ID], PerWeek: math.Round(rate*7*10) / 10, DaysLeft: daysLeft, Suggest: suggest, Supplier: suppliers[v.ID], State: state}
+			row := reorderRow{ProductID: p.ID.Hex(), VariantID: v.ID.Hex(), Name: p.Name, Label: label, Brand: p.Brand, SKU: v.SKU, ImageURL: image, Stock: v.Stock, Reserved: v.Reserved, Sold30: sold30[v.ID], PerWeek: math.Round(rate*7*10) / 10, DaysLeft: daysLeft, Suggest: suggest, Supplier: suppliers[v.ID], State: state, Waiting: waiting[v.ID]}
 			if seesCosts {
 				row.UnitCost = v.CostPrice
 			}

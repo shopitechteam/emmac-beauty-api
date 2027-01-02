@@ -17,12 +17,13 @@ func (a *Handler) listOrders(admin bool) gin.HandlerFunc {
 			filter["user"] = currentUser(c).ID
 		}
 		if s := c.Query("status"); s != "" {
-			filter["status"] = s
+			// "pending,processing" asks for either.
+			filter["status"] = bson.M{"$in": strings.Split(s, ",")}
+		}
+		if s := c.Query("paymentStatus"); s != "" {
+			filter["payment.status"] = s
 		}
 		if admin {
-			if s := c.Query("paymentStatus"); s != "" {
-				filter["payment.status"] = s
-			}
 			if s := c.Query("paymentMethod"); s != "" {
 				filter["payment.method"] = s
 			}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"errors"
+	"net/mail"
 	"net/netip"
 	"net/url"
 	"os"
@@ -39,8 +40,32 @@ type Config struct {
 	R2SecretAccessKey string
 	R2Bucket          string
 	R2UploadTTL       time.Duration
-	Mpesa             MpesaConfig
+	// R2PrivateBucket holds customers' own photos. It must not be public.
+	R2PrivateBucket string
+	// R2Endpoint replaces Cloudflare's address, for tests.
+	R2Endpoint string
+	Mpesa      MpesaConfig
+	// StorefrontURL is the shop's public address, for links in messages.
+	StorefrontURL string
+	SMTP          SMTPConfig
+	SMS           SMSConfig
 }
+
+// SMTPConfig is the mail server that sends notification emails.
+type SMTPConfig struct{ Host, Port, User, Password, From string }
+
+func (c SMTPConfig) Ready() bool { return c.Host != "" && c.Port != "" && c.From != "" }
+
+// SMSConfig is the Africa's Talking account that sends notification texts.
+type SMSConfig struct {
+	BaseURL  string
+	Username string
+	APIKey   string
+	// SenderID is a name or short code Africa's Talking approved; optional.
+	SenderID string
+}
+
+func (c SMSConfig) Ready() bool { return c.BaseURL != "" && c.Username != "" && c.APIKey != "" }
 
 type MpesaConfig struct {
 	BaseURL         string
@@ -132,6 +157,19 @@ func LoadConfig() (Config, error) {
 	if callbackBase != "" && callbackToken != "" {
 		callbackURL = callbackBase + "/api/" + get("API_VERSION", "v1") + "/payments/stk/" + callbackToken
 	}
+	emailFrom := os.Getenv("EMAIL_FROM")
+	if _, err := mail.ParseAddress(emailFrom); emailFrom != "" && err != nil {
+		return Config{}, errors.New("EMAIL_FROM must be an address such as Emmac Beauty <hello@example.com>")
+	}
+	storefront := strings.TrimRight(get("STOREFRONT_URL", get("NEXT_PUBLIC_FE_URL", "http://localhost:3000")), "/")
+	if parsed, err := url.Parse(storefront); err != nil || parsed.Scheme != "http" && parsed.Scheme != "https" || parsed.Host == "" {
+		return Config{}, errors.New("STOREFRONT_URL must be the storefront's full address, such as https://example.com")
+	}
+	smsUsername := strings.TrimSpace(os.Getenv("AFRICASTALKING_USERNAME"))
+	smsBase := "https://api.africastalking.com"
+	if smsUsername == "sandbox" {
+		smsBase = "https://api.sandbox.africastalking.com"
+	}
 	return Config{
 		Host:              get("HOST", "0.0.0.0"),
 		Port:              get("PORT", "4000"),
@@ -158,7 +196,12 @@ func LoadConfig() (Config, error) {
 		R2AccessKeyID:     os.Getenv("R2_ACCESS_KEY_ID"),
 		R2SecretAccessKey: os.Getenv("R2_SECRET_ACCESS_KEY"),
 		R2Bucket:          os.Getenv("R2_BUCKET"),
+		R2PrivateBucket:   strings.TrimSpace(os.Getenv("R2_PRIVATE_BUCKET")),
+		R2Endpoint:        strings.TrimRight(os.Getenv("R2_ENDPOINT"), "/"),
 		R2UploadTTL:       time.Duration(uploadTTL) * time.Second,
+		StorefrontURL:     storefront,
+		SMTP:              SMTPConfig{Host: os.Getenv("SMTP_HOST"), Port: get("SMTP_PORT", "587"), User: os.Getenv("SMTP_USER"), Password: os.Getenv("SMTP_PASSWORD"), From: emailFrom},
+		SMS:               SMSConfig{BaseURL: strings.TrimRight(get("AFRICASTALKING_BASE_URL", smsBase), "/"), Username: smsUsername, APIKey: strings.TrimSpace(os.Getenv("AFRICASTALKING_API_KEY")), SenderID: strings.TrimSpace(os.Getenv("AFRICASTALKING_SENDER_ID"))},
 		Mpesa: MpesaConfig{
 			BaseURL: mpesaBase, ConsumerKey: os.Getenv("MPESA_CONSUMER_KEY"), ConsumerSecret: os.Getenv("MPESA_CONSUMER_SECRET"),
 			Shortcode: shortcode, Passkey: os.Getenv("MPESA_PASSKEY"), TransactionType: transactionType,

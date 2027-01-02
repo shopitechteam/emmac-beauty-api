@@ -38,6 +38,8 @@ type User struct {
 	EmailVerified  bool            `bson:"emailVerified"`
 	RefreshTokens  []RefreshRecord `bson:"refreshTokens"`
 	SessionVersion int             `bson:"sessionVersion"`
-	CreatedAt      time.Time       `bson:"createdAt"`
-	UpdatedAt      time.Time       `bson:"updatedAt"`
+	// NotificationOptOuts are the messages turned off, such as "sms:orders".
+	NotificationOptOuts []string  `bson:"notificationOptOuts,omitempty"`
+	CreatedAt           time.Time `bson:"createdAt"`
+	UpdatedAt           time.Time `bson:"updatedAt"`
 }

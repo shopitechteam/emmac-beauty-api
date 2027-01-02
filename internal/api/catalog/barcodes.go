@@ -44,6 +44,49 @@ func isShopBarcode(code string) bool {
 	return ean13Check(code[:12]) == int(code[12]-'0')
 }
 
+// manufacturerGTIN returns the barcode when it is a GTIN that identifies the
+// product worldwide, and "" otherwise. Search and shopping engines match
+// products on it, so a wrong one is worse than none: the check digit must be
+// right, and codes reserved for use inside one shop (ours included) or for
+// coupons do not count.
+func manufacturerGTIN(code string) string {
+	switch len(code) {
+	case 8, 12, 13, 14:
+	default:
+		return ""
+	}
+	for _, r := range code {
+		if r < '0' || r > '9' {
+			return ""
+		}
+	}
+	full := strings.Repeat("0", 14-len(code)) + code
+	sum := 0
+	for i, r := range full[:13] {
+		d := int(r - '0')
+		if i%2 == 0 {
+			d *= 3
+		}
+		sum += d
+	}
+	if (10-sum%10)%10 != int(full[13]-'0') {
+		return ""
+	}
+	// GS1 prefixes of the 13-digit form: 02, 04 and 20-29 are for use inside a
+	// shop, 05 and 98-99 are coupons. An 8-digit code starting 0 or 2 is in-store too.
+	if len(code) == 8 {
+		if code[0] == '0' || code[0] == '2' {
+			return ""
+		}
+		return code
+	}
+	prefix := full[1:3]
+	if prefix == "02" || prefix == "04" || prefix == "05" || prefix[0] == '2' || prefix >= "98" {
+		return ""
+	}
+	return code
+}
+
 // nextShopBarcodes hands out n new shop barcodes.
 func (a *Handler) nextShopBarcodes(ctx context.Context, n int) ([]string, error) {
 	highest := int64(0)

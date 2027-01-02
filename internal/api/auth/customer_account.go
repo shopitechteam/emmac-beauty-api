@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -135,7 +136,26 @@ func (a *Handler) closeAccount(c *gin.Context) {
 		httpx.Internal(c, err)
 		return
 	}
+	if err := a.deleteAdvisorChats(c.Request.Context(), u.ID); err != nil {
+		slog.Error("account closed, but its advisor chats remain", "user", u.ID.Hex(), "error", err)
+	}
 	httpx.Success(c, http.StatusOK, gin.H{"closed": true})
+}
+
+// deleteAdvisorChats removes health questions and photos. The chats go last,
+// because only they know where the photos are.
+func (a *Handler) deleteAdvisorChats(ctx context.Context, id bson.ObjectID) error {
+	keys, err := a.store.Users().AdvisorPhotos(ctx, id)
+	if err != nil {
+		return err
+	}
+	photos := service.NewPrivatePhotos(a.cfg)
+	for _, key := range keys {
+		if err := photos.Delete(ctx, key); err != nil {
+			return err
+		}
+	}
+	return a.store.Users().DeleteAdvisorChats(ctx, id)
 }
 
 func normalizeAddress(in addressInput) (domain.SavedAddress, bool) {

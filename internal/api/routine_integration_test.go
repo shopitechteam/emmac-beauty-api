@@ -1,15 +1,23 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/jpeg"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/emmac-bebox/emmac-bebox-api/internal/config"
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 func TestRoutineChatPersistence(t *testing.T) {
@@ -18,7 +26,11 @@ func TestRoutineChatPersistence(t *testing.T) {
 		t.Skip("set INTEGRATION_MONGO_URI to run MongoDB integration test")
 	}
 	ctx := context.Background()
+	bucket := &photoBucket{files: map[string][]byte{}}
+	storage := httptest.NewServer(bucket)
+	defer storage.Close()
 	app, err := New(ctx, config.Config{
+		R2AccountID: "a", R2AccessKeyID: "k", R2SecretAccessKey: "s", R2PrivateBucket: "private", R2Endpoint: storage.URL,
 		Version: "v1", MongoURI: uri, RedisURL: "redis://127.0.0.1:1", Production: true,
 		Database:  "emmac_routine_test_" + time.Now().Format("150405000000"),
 		JWTSecret: strings.Repeat("s", 32), AccessTTL: time.Hour, RefreshTTL: time.Hour, BcryptCost: 4,
@@ -112,5 +124,66 @@ func TestRoutineChatPersistence(t *testing.T) {
 	imported := request("GET", legacy, "", owner, "", 200)
 	if !strings.Contains(string(imported), "Old answer") || !strings.Contains(string(imported), `"pending":"import-1"`) {
 		t.Fatalf("browser import lost history: %s", imported)
+	}
+
+	// Photos: stored once, seen only by their owner, and really deleted.
+	var picture bytes.Buffer
+	if err := jpeg.Encode(&picture, image.NewGray(image.Rect(0, 0, 40, 30)), nil); err != nil {
+		t.Fatal(err)
+	}
+	withPhoto := chats + "/a0000000-0000-4000-8000-000000000004"
+	ask := `{"text":"Check my skin","create":true,"photo":"` + base64.StdEncoding.EncodeToString(picture.Bytes()) + `"}`
+	request("PUT", withPhoto+"/turns/p1", "", owner, `{"text":"Check","create":true,"photo":"bm90IGEgcGhvdG8="}`, 422)
+	saved := request("PUT", withPhoto+"/turns/p1", "", owner, ask, 200)
+	request("PUT", withPhoto+"/turns/p1", "", owner, ask, 200)
+	if !strings.Contains(string(saved), `"photo":true`) || strings.Contains(string(saved), "advisor/") || bucket.count() != 1 {
+		t.Fatalf("one photo, without its key: %d %s", bucket.count(), saved)
+	}
+	request("PUT", withPhoto+"/turns/p2", "", owner, ask, 409) // Still waiting for an answer.
+	if bucket.count() != 1 {
+		t.Fatal("a refused question left its photo behind")
+	}
+	if got := request("GET", withPhoto+"/turns/p1/photo", "", owner, "", 200); !bytes.Equal(got, picture.Bytes()) {
+		t.Fatal("the photo came back different")
+	}
+	request("GET", withPhoto+"/turns/p1/photo", "", other, "", 404)
+	request("GET", withPhoto+"/turns/p1/photo", originalGuest, "", "", 404)
+	request("DELETE", withPhoto+"/turns/p1/photo", "", other, "", 404)
+	request("DELETE", withPhoto+"/turns/p1/photo", "", owner, "", 200)
+	request("GET", withPhoto+"/turns/p1/photo", "", owner, "", 404)
+	if bucket.count() != 0 {
+		t.Fatal("a deleted photo is still stored")
+	}
+	request("PUT", chats+"/a0000000-0000-4000-8000-000000000005/turns/p1", "", owner, ask, 200)
+	request("DELETE", "/auth/me", "", owner, `{"password":"Password123"}`, 200)
+	if left, _ := app.store.Collection("routine_chats").CountDocuments(ctx, bson.M{"owner": bson.M{"$regex": "^user:"}}); left != 0 || bucket.count() != 0 {
+		t.Fatalf("closing the account left %d chats and %d photos", left, bucket.count())
+	}
+}
+
+// photoBucket is object storage in memory.
+type photoBucket struct {
+	mu    sync.Mutex
+	files map[string][]byte
+}
+
+func (b *photoBucket) count() int { b.mu.Lock(); defer b.mu.Unlock(); return len(b.files) }
+
+func (b *photoBucket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch r.Method {
+	case "PUT":
+		b.files[r.URL.Path], _ = io.ReadAll(r.Body)
+	case "DELETE":
+		delete(b.files, r.URL.Path)
+		w.WriteHeader(204)
+	default:
+		data, ok := b.files[r.URL.Path]
+		if !ok {
+			w.WriteHeader(404)
+			return
+		}
+		_, _ = w.Write(data)
 	}
 }

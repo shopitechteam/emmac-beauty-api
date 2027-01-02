@@ -16,11 +16,13 @@ import (
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/catalog"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/content"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/httpx"
+	"github.com/emmac-bebox/emmac-bebox-api/internal/api/notifications"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/orders"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/reviews"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/routine"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/uploads"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/config"
+	"github.com/emmac-bebox/emmac-bebox-api/internal/notify"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/repository"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -36,6 +38,7 @@ type App struct {
 	orders   *orders.Handler
 	reviews  *reviews.Handler
 	content  *content.Handler
+	notices  *notify.Engine
 	redis    *redis.Client
 	limits   rateFallback
 	started  time.Time
@@ -88,7 +91,12 @@ func (a *App) initFeatures() {
 	a.orders = orders.New(a.cfg, a.store, inventory, metrics, service.NewDaraja(a.cfg.Mpesa, nil), a.identity, a.cart)
 	a.reviews = reviews.New(a.cfg, a.store, a.identity)
 	a.content = content.New(a.cfg, a.store, a.identity)
+	a.notices = notify.New(a.cfg, a.store)
 }
+
+// RunNotifications creates and sends notifications until ctx ends. Every API
+// instance runs it: each event is announced, and each message sent, once.
+func (a *App) RunNotifications(ctx context.Context) { a.notices.Run(ctx) }
 
 func (a *App) ReconcilePendingRestocks(ctx context.Context) error {
 	return a.orders.ReconcilePendingRestocks(ctx)
@@ -227,8 +235,9 @@ func (a *App) Router() *gin.Engine {
 	a.cart.Register(v)
 	a.orders.Register(v, a.rateLimit)
 	a.reviews.Register(v, a.rateLimit)
-	routine.Register(v, a.store, a.identity, a.rateLimit)
+	routine.Register(v, a.store, service.NewPrivatePhotos(a.cfg), a.identity, a.rateLimit)
 	a.content.Register(v, a.rateLimit)
+	notifications.New(a.store, a.identity, a.notices).Register(v, a.rateLimit)
 	uploads.New(a.cfg).Register(v, a.identity, a.rateLimit)
 	r.NoRoute(func(c *gin.Context) { notFound(c, "Route") })
 	return r

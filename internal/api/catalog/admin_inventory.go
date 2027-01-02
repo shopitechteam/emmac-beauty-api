@@ -114,6 +114,7 @@ type inventoryRow struct {
 	State          string `json:"state"`
 	NextExpiryDate string `json:"nextExpiryDate,omitempty"`
 	ExpiryStatus   string `json:"expiryStatus,omitempty"`
+	Waiting        int    `json:"waiting"`   // customers to tell when it is back in stock
 	UnitsSold      int    `json:"unitsSold"` // the product's, all time: the till puts best sellers first
 }
 
@@ -149,6 +150,11 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 		internal(c, err)
 		return
 	}
+	waiting, err := a.waitingCustomers(ctx)
+	if err != nil {
+		internal(c, err)
+		return
+	}
 	seesCosts := auth.SeesCosts(c)
 	rows := []inventoryRow{}
 	summary := gin.H{}
@@ -174,7 +180,7 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 			if len(v.ImageKeys) > 0 {
 				image = a.mediaURL(v.ImageKeys[0])
 			}
-			row := inventoryRow{ProductID: p.ID.Hex(), ProductName: p.Name, ProductSlug: p.Slug, ProductStatus: p.Status, Brand: p.Brand, CategoryID: category, CategoryName: names[category], GroupID: group, GroupName: names[group], VariantID: v.ID.Hex(), SKU: v.SKU, Label: strings.Join(label, ", "), ImageURL: image, Price: v.Price, CostPrice: v.CostPrice, Barcode: v.Barcode, Stock: v.Stock, Reserved: v.Reserved, OnHand: v.Stock + v.Reserved, LowThreshold: v.LowStockThreshold, IsOnRequest: v.IsOnRequest, State: stockState(v), UnitsSold: int(number(p.Stats["unitsSold"]))}
+			row := inventoryRow{ProductID: p.ID.Hex(), ProductName: p.Name, ProductSlug: p.Slug, ProductStatus: p.Status, Brand: p.Brand, CategoryID: category, CategoryName: names[category], GroupID: group, GroupName: names[group], VariantID: v.ID.Hex(), SKU: v.SKU, Label: strings.Join(label, ", "), ImageURL: image, Price: v.Price, CostPrice: v.CostPrice, Barcode: v.Barcode, Stock: v.Stock, Reserved: v.Reserved, OnHand: v.Stock + v.Reserved, LowThreshold: v.LowStockThreshold, IsOnRequest: v.IsOnRequest, State: stockState(v), Waiting: waiting[v.ID], UnitsSold: int(number(p.Stats["unitsSold"]))}
 			if !seesCosts {
 				row.CostPrice = 0
 			}

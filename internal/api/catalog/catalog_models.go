@@ -97,7 +97,7 @@ func (a *Handler) publicVariant(p Product, v Variant) gin.H {
 	if v.VideoKey != "" {
 		video = gin.H{"url": a.mediaURL(v.VideoKey), "posterUrl": a.mediaURL(v.VideoPosterKey)}
 	}
-	return gin.H{"id": v.ID.Hex(), "sku": v.SKU, "attributes": httpx.NonNil(v.Attributes), "price": v.Price, "compareAtPrice": v.CompareAtPrice, "discount": discount, "discountPercent": percent, "stock": v.Stock, "stockState": stockState(v), "isOnRequest": v.IsOnRequest, "imageUrls": urls, "images": images, "video": video, "weightGrams": v.WeightGrams, "isActive": v.IsActive}
+	return gin.H{"id": v.ID.Hex(), "sku": v.SKU, "attributes": httpx.NonNil(v.Attributes), "price": v.Price, "compareAtPrice": v.CompareAtPrice, "discount": discount, "discountPercent": percent, "stock": v.Stock, "stockState": stockState(v), "isOnRequest": v.IsOnRequest, "imageUrls": urls, "images": images, "video": video, "weightGrams": v.WeightGrams, "isActive": v.IsActive, "gtin": manufacturerGTIN(v.Barcode)}
 }
 
 // adminProduct adds each variant's reserved and on-hand counts. Shoppers only
@@ -181,7 +181,7 @@ var productCardFields = bson.M{
 	"name": 1, "slug": 1, "brand": 1, "brandSlug": 1, "category": 1,
 	"minPrice": 1, "maxPrice": 1, "maxDiscountPercent": 1, "inStock": 1, "status": 1,
 	"stats.unitsSold": 1, "publishedAt": 1, "isFeatured": 1, "ratingAverage": 1,
-	"reviewCount": 1, "isOnSale": 1, "createdAt": 1,
+	"reviewCount": 1, "isOnSale": 1, "createdAt": 1, "updatedAt": 1,
 	"variants._id": 1, "variants.isActive": 1, "variants.attributes": 1,
 	"variants.imageKeys": 1, "variants.videoKey": 1, "variants.stock": 1,
 	"variants.lowStockThreshold": 1, "variants.isOnRequest": 1,
@@ -231,5 +231,5 @@ func (a *Handler) productCard(p Product) gin.H {
 	if n, ok := p.Stats["unitsSold"].(int64); ok {
 		units = int(n)
 	}
-	return gin.H{"id": p.ID.Hex(), "name": p.Name, "slug": p.Slug, "brand": p.Brand, "brandSlug": p.BrandSlug, "categoryId": p.Category.Hex(), "imageUrl": image, "variantMedia": media, "hasVideo": hasVideo, "minPrice": p.MinPrice, "maxPrice": p.MaxPrice, "compareAtPrice": compare, "discountPercent": p.MaxDiscountPercent, "inStock": p.InStock, "stockState": state, "status": p.Status, "variantCount": active, "unitsSold": units, "publishedAt": p.PublishedAt, "isFeatured": p.IsFeatured, "ratingAverage": p.RatingAverage, "reviewCount": p.ReviewCount, "isOnSale": p.IsOnSale, "createdAt": p.CreatedAt}
+	return gin.H{"id": p.ID.Hex(), "name": p.Name, "slug": p.Slug, "brand": p.Brand, "brandSlug": p.BrandSlug, "categoryId": p.Category.Hex(), "imageUrl": image, "variantMedia": media, "hasVideo": hasVideo, "minPrice": p.MinPrice, "maxPrice": p.MaxPrice, "compareAtPrice": compare, "discountPercent": p.MaxDiscountPercent, "inStock": p.InStock, "stockState": state, "status": p.Status, "variantCount": active, "unitsSold": units, "publishedAt": p.PublishedAt, "isFeatured": p.IsFeatured, "ratingAverage": p.RatingAverage, "reviewCount": p.ReviewCount, "isOnSale": p.IsOnSale, "createdAt": p.CreatedAt, "updatedAt": p.UpdatedAt}
 }

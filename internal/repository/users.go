@@ -93,6 +93,27 @@ func (r Users) CloseAccount(ctx context.Context, id bson.ObjectID) error {
 	_, err := r.store.Collection("users").UpdateOne(ctx, bson.M{"_id": id, "status": "active"}, bson.M{"$set": bson.M{
 		"status": "closed", "email": "closed-" + id.Hex() + "@accounts.invalid", "passwordHash": "", "firstName": "", "lastName": "", "phone": "", "addresses": bson.A{}, "refreshTokens": bson.A{}, "updatedAt": time.Now().UTC(),
 	}})
+	if err != nil {
+		return err
+	}
+	// Messages hold the person's email and phone, so they go too.
+	for _, name := range []string{"stock_alerts", "notification_deliveries", "notifications"} {
+		if _, err := r.store.Collection(name).DeleteMany(ctx, bson.M{"user": id}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// AdvisorPhotos lists the stored photos in a person's Beauty Advisor chats.
+func (r Users) AdvisorPhotos(ctx context.Context, id bson.ObjectID) ([]string, error) {
+	var keys []string
+	err := r.store.Collection("routine_chats").Distinct(ctx, "turns.photoKey", bson.M{"owner": "user:" + id.Hex()}).Decode(&keys)
+	return keys, err
+}
+
+func (r Users) DeleteAdvisorChats(ctx context.Context, id bson.ObjectID) error {
+	_, err := r.store.Collection("routine_chats").DeleteMany(ctx, bson.M{"owner": "user:" + id.Hex()})
 	return err
 }
 
