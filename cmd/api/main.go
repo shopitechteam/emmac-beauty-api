@@ -46,6 +46,7 @@ func main() {
 	defer stopBackground()
 	go app.RunReconcilers(background, 30*time.Second, cfg.Mpesa.Ready())
 	go app.RunNotifications(background)
+	go app.Warm(background)
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 	<-stop

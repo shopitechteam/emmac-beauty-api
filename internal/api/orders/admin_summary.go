@@ -2,6 +2,7 @@ package orders
 
 import (
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/auth"
+	"github.com/emmac-bebox/emmac-bebox-api/internal/api/httpx"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -41,7 +42,7 @@ func (a *Handler) adminSummary(c *gin.Context) {
 	count := func(since time.Time) bson.M {
 		return bson.M{"$sum": bson.M{"$cond": bson.A{bson.M{"$gte": bson.A{"$createdAt", since}}, 1, 0}}}
 	}
-	cur, err := a.collection("orders").Aggregate(ctx, mongo.Pipeline{
+	pipeline := mongo.Pipeline{
 		{{Key: "$facet", Value: bson.M{
 			"byStatus":      bson.A{bson.M{"$group": bson.M{"_id": "$status", "n": bson.M{"$sum": 1}}}},
 			"paymentReview": bson.A{bson.M{"$match": bson.M{"payment.status": "needs_review"}}, bson.M{"$count": "n"}},
@@ -70,10 +71,6 @@ func (a *Handler) adminSummary(c *gin.Context) {
 				bson.M{"$limit": 5},
 			},
 		}}},
-	})
-	if err != nil {
-		internal(c, err)
-		return
 	}
 	var facets []struct {
 		ByStatus []struct {
@@ -113,7 +110,31 @@ func (a *Handler) adminSummary(c *gin.Context) {
 			Revenue  int           `bson:"revenue"`
 		} `bson:"topProducts"`
 	}
-	if err = cur.All(ctx, &facets); err != nil {
+	var paid, recentOrders []Order
+	find := func(into *[]Order, filter bson.M, opts *options.FindOptionsBuilder) error {
+		cur, err := a.collection("orders").Find(ctx, filter, opts)
+		if err != nil {
+			return err
+		}
+		return cur.All(ctx, into)
+	}
+	err := httpx.Together(
+		func() error {
+			cur, err := a.collection("orders").Aggregate(ctx, pipeline)
+			if err != nil {
+				return err
+			}
+			return cur.All(ctx, &facets)
+		},
+		func() error {
+			return find(&paid, bson.M{"payment.status": "paid", "status": bson.M{"$ne": "cancelled"}, "payment.paidAt": bson.M{"$gte": chartFrom}},
+				options.Find().SetProjection(bson.M{"items": 1, "returns": 1, "status": 1, "totals": 1, "payment": 1}))
+		},
+		func() error {
+			return find(&recentOrders, bson.M{}, options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}}).SetLimit(6))
+		},
+	)
+	if err != nil {
 		internal(c, err)
 		return
 	}
@@ -153,17 +174,6 @@ func (a *Handler) adminSummary(c *gin.Context) {
 
 	// Profit per day, worked out the same way as the Sales record book (see
 	// profit.go): paid, not cancelled, goods kept, over lines with a buying price.
-	profitCur, err := a.collection("orders").Find(ctx, bson.M{"payment.status": "paid", "status": bson.M{"$ne": "cancelled"}, "payment.paidAt": bson.M{"$gte": chartFrom}},
-		options.Find().SetProjection(bson.M{"items": 1, "returns": 1, "status": 1, "totals": 1, "payment": 1}))
-	if err != nil {
-		internal(c, err)
-		return
-	}
-	var paid []Order
-	if err = profitCur.All(ctx, &paid); err != nil {
-		internal(c, err)
-		return
-	}
 	dayProfit := map[string]*salesTally{}
 	profit := map[string]*salesTally{"today": {}, "week": {}, "month": {}}
 	for _, o := range paid {
@@ -208,16 +218,6 @@ func (a *Handler) adminSummary(c *gin.Context) {
 		profitOut = nil
 	}
 
-	recentCur, err := a.collection("orders").Find(ctx, bson.M{}, options.Find().SetSort(bson.D{{Key: "createdAt", Value: -1}}).SetLimit(6))
-	if err != nil {
-		internal(c, err)
-		return
-	}
-	var recentOrders []Order
-	if err = recentCur.All(ctx, &recentOrders); err != nil {
-		internal(c, err)
-		return
-	}
 	recent := make([]gin.H, 0, len(recentOrders))
 	for _, o := range recentOrders {
 		recent = append(recent, o.adminCard())

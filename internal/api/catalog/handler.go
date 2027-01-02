@@ -19,10 +19,12 @@ type Handler struct {
 	identity  *auth.Handler
 	// shelvesReady: the default shelves have been created in this database.
 	shelvesReady atomic.Bool
+	stock        *snapshot[Product]
+	categories   *snapshot[categoryNode]
 }
 
 func New(cfg config.Config, store *repository.Store, inventory service.Inventory, identity *auth.Handler) *Handler {
-	return &Handler{cfg: cfg, store: store, inventory: inventory, identity: identity}
+	return &Handler{cfg: cfg, store: store, inventory: inventory, identity: identity, stock: stockSnapshot(), categories: categorySnapshot()}
 }
 
 func (a *Handler) collection(name string) *mongo.Collection { return a.store.Collection(name) }

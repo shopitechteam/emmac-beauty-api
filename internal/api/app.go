@@ -98,6 +98,14 @@ func (a *App) initFeatures() {
 // instance runs it: each event is announced, and each message sent, once.
 func (a *App) RunNotifications(ctx context.Context) { a.notices.Run(ctx) }
 
+// Warm loads what stock screens keep in memory, so nobody waits for it after
+// a restart. A failure only means the first request loads it instead.
+func (a *App) Warm(ctx context.Context) {
+	if err := a.catalog.Warm(ctx); err != nil && ctx.Err() == nil {
+		slog.Warn("stock snapshot", "error", err)
+	}
+}
+
 func (a *App) ReconcilePendingRestocks(ctx context.Context) error {
 	return a.orders.ReconcilePendingRestocks(ctx)
 }

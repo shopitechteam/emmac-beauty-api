@@ -3,17 +3,17 @@ package catalog
 import (
 	"context"
 	"errors"
-	"github.com/emmac-bebox/emmac-bebox-api/internal/api/auth"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/emmac-bebox/emmac-bebox-api/internal/api/auth"
+	"github.com/emmac-bebox/emmac-bebox-api/internal/api/httpx"
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // setDiscount puts every active variant of a product on sale at one
@@ -129,118 +129,11 @@ type inventoryGroup struct {
 // inventoryReport lists every sellable SKU (active variants of draft and
 // active products) with its counts, plus totals for the whole shop.
 //
-// The shop carries hundreds of SKUs, not millions, so one projected read and
-// in-memory grouping is simpler and cheaper than an aggregation per filter.
+// The shop carries hundreds of SKUs, not millions, so grouping the
+// in-memory snapshot is simpler and cheaper than an aggregation per filter.
 // Query: q (product, brand or SKU), state (in|low|out|onRequest),
 // group (top-level category id), sort (name|stock), page, limit.
 func (a *Handler) inventoryReport(c *gin.Context) {
-	ctx := c.Request.Context()
-	groups, names, err := a.categoryRoots(ctx)
-	if err != nil {
-		internal(c, err)
-		return
-	}
-	cur, err := a.collection("products").Find(ctx, bson.M{"status": bson.M{"$ne": "archived"}}, options.Find().SetProjection(bson.M{"name": 1, "slug": 1, "status": 1, "brand": 1, "category": 1, "variants": 1, "stats.unitsSold": 1}))
-	if err != nil {
-		internal(c, err)
-		return
-	}
-	var products []Product
-	if err = cur.All(ctx, &products); err != nil {
-		internal(c, err)
-		return
-	}
-	waiting, err := a.waitingCustomers(ctx)
-	if err != nil {
-		internal(c, err)
-		return
-	}
-	seesCosts := auth.SeesCosts(c)
-	rows := []inventoryRow{}
-	summary := gin.H{}
-	skus, in, low, out, onRequest, units, reserved, value := 0, 0, 0, 0, 0, 0, 0, 0
-	// What the stock cost to buy, over the SKUs with a buying price; noCost counts the rest.
-	costValue, noCost := 0, 0
-	expiringSoon, expired, dated := 0, 0, 0
-	today := time.Now().In(nairobi)
-	firstDay, lastDay := today.Format(time.DateOnly), today.AddDate(0, 0, 30).Format(time.DateOnly)
-	byGroup := map[string]*inventoryGroup{}
-	for _, p := range products {
-		category := p.Category.Hex()
-		group := groups[category]
-		for _, v := range p.Variants {
-			if !v.IsActive {
-				continue
-			}
-			label := []string{}
-			for _, x := range v.Attributes {
-				label = append(label, strings.TrimSpace(stringValue(x["value"])+" "+stringValue(x["unit"])))
-			}
-			image := ""
-			if len(v.ImageKeys) > 0 {
-				image = a.mediaURL(v.ImageKeys[0])
-			}
-			row := inventoryRow{ProductID: p.ID.Hex(), ProductName: p.Name, ProductSlug: p.Slug, ProductStatus: p.Status, Brand: p.Brand, CategoryID: category, CategoryName: names[category], GroupID: group, GroupName: names[group], VariantID: v.ID.Hex(), SKU: v.SKU, Label: strings.Join(label, ", "), ImageURL: image, Price: v.Price, CostPrice: v.CostPrice, Barcode: v.Barcode, Stock: v.Stock, Reserved: v.Reserved, OnHand: v.Stock + v.Reserved, LowThreshold: v.LowStockThreshold, IsOnRequest: v.IsOnRequest, State: stockState(v), Waiting: waiting[v.ID], UnitsSold: int(number(p.Stats["unitsSold"]))}
-			if !seesCosts {
-				row.CostPrice = 0
-			}
-			row.NextExpiryDate = v.NextExpiryDate
-			row.ExpiryStatus = expiryStatus(row.NextExpiryDate, row.OnHand, firstDay, lastDay)
-			if row.OnHand > 0 && row.NextExpiryDate != "" {
-				dated++
-			}
-			switch row.ExpiryStatus {
-			case "soon":
-				expiringSoon++
-			case "expired":
-				expired++
-			}
-			rows = append(rows, row)
-			skus++
-			switch row.State {
-			case "in":
-				in++
-			case "low":
-				low++
-			case "out":
-				out++
-			case "onRequest":
-				onRequest++
-			}
-			units += row.OnHand
-			reserved += row.Reserved
-			value += row.OnHand * row.Price
-			if row.CostPrice > 0 {
-				costValue += row.OnHand * row.CostPrice
-			} else {
-				noCost++
-			}
-			g := byGroup[group]
-			if g == nil {
-				name := names[group]
-				if name == "" {
-					name = "Uncategorised"
-				}
-				g = &inventoryGroup{ID: group, Name: name}
-				byGroup[group] = g
-			}
-			g.SKUs++
-			g.Units += row.OnHand
-			g.Value += row.OnHand * row.Price
-		}
-	}
-	summary["products"], summary["expiringSoon"], summary["expired"], summary["datedSkus"] = len(products), expiringSoon, expired, dated
-	summary["skus"], summary["inStock"], summary["lowStock"], summary["outOfStock"], summary["onRequest"] = skus, in, low, out, onRequest
-	summary["unitsOnHand"], summary["unitsReserved"], summary["stockValue"] = units, reserved, value
-	if seesCosts {
-		summary["stockCost"], summary["skusWithoutCost"] = costValue, noCost
-	}
-	categoryTotals := []inventoryGroup{}
-	for _, g := range byGroup {
-		categoryTotals = append(categoryTotals, *g)
-	}
-	sort.Slice(categoryTotals, func(i, j int) bool { return categoryTotals[i].Value > categoryTotals[j].Value })
-
 	q := strings.ToLower(strings.TrimSpace(c.Query("q")))
 	state := c.Query("state")
 	if state != "" && state != "in" && state != "low" && state != "out" && state != "onRequest" {
@@ -252,88 +145,182 @@ func (a *Handler) inventoryReport(c *gin.Context) {
 		bad(c, "Invalid expiry")
 		return
 	}
-	group := c.Query("group")
-	// variants: a comma-separated list of variant ids, for screens that were
-	// handed a set of items (stickers for a delivery just received).
+	order := c.DefaultQuery("sort", "name")
+	if order != "name" && order != "stock" && order != "popular" {
+		bad(c, "Invalid sort")
+		return
+	}
+	page, limit := pageLimit(c)
+	if page > math.MaxInt64/limit {
+		bad(c, "Invalid page")
+		return
+	}
+	groupFilter := c.Query("group")
 	only := map[string]bool{}
 	for _, id := range strings.Split(c.Query("variants"), ",") {
 		if id = strings.TrimSpace(id); id != "" {
 			only[id] = true
 		}
 	}
-	filtered := rows[:0:0]
-	for _, row := range rows {
-		if len(only) > 0 && !only[row.VariantID] {
-			continue
-		}
-		if expiry != "" && row.ExpiryStatus != expiry {
-			continue
-		}
-		if state != "" && row.State != state {
-			continue
-		}
-		if group != "" && row.GroupID != group {
-			continue
-		}
-		if q != "" && !strings.Contains(strings.ToLower(row.ProductName+" "+row.Brand+" "+row.SKU+" "+row.Label+" "+row.Barcode), q) {
-			continue
-		}
-		filtered = append(filtered, row)
-	}
-	switch c.DefaultQuery("sort", "name") {
-	case "name":
-		sort.SliceStable(filtered, func(i, j int) bool {
-			if expiry != "" && filtered[i].NextExpiryDate != filtered[j].NextExpiryDate {
-				return filtered[i].NextExpiryDate < filtered[j].NextExpiryDate
-			}
-			if filtered[i].ProductName != filtered[j].ProductName {
-				return strings.ToLower(filtered[i].ProductName) < strings.ToLower(filtered[j].ProductName)
-			}
-			return filtered[i].SKU < filtered[j].SKU
-		})
-	case "stock":
-		sort.SliceStable(filtered, func(i, j int) bool { return filtered[i].Stock < filtered[j].Stock })
-	case "popular":
-		// Best sellers first; within a product its variants stay together.
-		sort.SliceStable(filtered, func(i, j int) bool {
-			if filtered[i].UnitsSold != filtered[j].UnitsSold {
-				return filtered[i].UnitsSold > filtered[j].UnitsSold
-			}
-			if filtered[i].ProductName != filtered[j].ProductName {
-				return strings.ToLower(filtered[i].ProductName) < strings.ToLower(filtered[j].ProductName)
-			}
-			return filtered[i].SKU < filtered[j].SKU
-		})
-	default:
-		bad(c, "Invalid sort")
+
+	ctx := c.Request.Context()
+	var groups, names map[string]string
+	var products []Product
+	var waiting map[bson.ObjectID]int
+	err := httpx.Together(
+		func() (err error) { groups, names, err = a.categoryRoots(ctx); return },
+		func() (err error) { products, err = a.stockProducts(ctx); return },
+		func() (err error) { waiting, err = a.waitingCustomers(ctx); return },
+	)
+	if err != nil {
+		internal(c, err)
 		return
 	}
-	page, limit := pageLimit(c)
+
+	type match struct {
+		product                              *Product
+		variant                              *Variant
+		name, category, group, state, expiry string
+		unitsSold                            int
+	}
+	filtered := make([]match, 0, len(products))
+	seesCosts := auth.SeesCosts(c)
+	skus, in, low, out, onRequest, units, reserved, value := 0, 0, 0, 0, 0, 0, 0, 0
+	costValue, noCost := 0, 0
+	expiringSoon, expired, dated := 0, 0, 0
+	today := time.Now().In(nairobi)
+	firstDay, lastDay := today.Format(time.DateOnly), today.AddDate(0, 0, 30).Format(time.DateOnly)
+	byGroup := map[string]*inventoryGroup{}
+	for i := range products {
+		p := &products[i]
+		category := p.Category.Hex()
+		group := groups[category]
+		name := strings.ToLower(p.Name)
+		sold := int(number(p.Stats["unitsSold"]))
+		stats := byGroup[group]
+		for j := range p.Variants {
+			v := &p.Variants[j]
+			if !v.IsActive {
+				continue
+			}
+			onHand := v.Stock + v.Reserved
+			stock := stockState(*v)
+			expires := expiryStatus(v.NextExpiryDate, onHand, firstDay, lastDay)
+			if onHand > 0 && v.NextExpiryDate != "" {
+				dated++
+			}
+			switch expires {
+			case "soon":
+				expiringSoon++
+			case "expired":
+				expired++
+			}
+			skus++
+			switch stock {
+			case "in":
+				in++
+			case "low":
+				low++
+			case "out":
+				out++
+			case "onRequest":
+				onRequest++
+			}
+			units += onHand
+			reserved += v.Reserved
+			value += onHand * v.Price
+			if v.CostPrice > 0 {
+				costValue += onHand * v.CostPrice
+			} else {
+				noCost++
+			}
+			if stats == nil {
+				groupName := names[group]
+				if groupName == "" {
+					groupName = "Uncategorised"
+				}
+				stats = &inventoryGroup{ID: group, Name: groupName}
+				byGroup[group] = stats
+			}
+			stats.SKUs++
+			stats.Units += onHand
+			stats.Value += onHand * v.Price
+
+			if (expiry != "" && expires != expiry) || (state != "" && stock != state) ||
+				(groupFilter != "" && group != groupFilter) || (len(only) > 0 && !only[v.ID.Hex()]) {
+				continue
+			}
+			if q != "" && !strings.Contains(strings.ToLower(p.Name+" "+p.Brand+" "+v.SKU+" "+variantLabel(*v)+" "+v.Barcode), q) {
+				continue
+			}
+			filtered = append(filtered, match{product: p, variant: v, name: name, category: category,
+				group: group, state: stock, expiry: expires, unitsSold: sold})
+		}
+	}
+
+	summary := gin.H{"products": len(products), "expiringSoon": expiringSoon, "expired": expired, "datedSkus": dated,
+		"skus": skus, "inStock": in, "lowStock": low, "outOfStock": out, "onRequest": onRequest,
+		"unitsOnHand": units, "unitsReserved": reserved, "stockValue": value}
+	if seesCosts {
+		summary["stockCost"], summary["skusWithoutCost"] = costValue, noCost
+	}
+	categoryTotals := make([]inventoryGroup, 0, len(byGroup))
+	for _, stats := range byGroup {
+		categoryTotals = append(categoryTotals, *stats)
+	}
+	sort.Slice(categoryTotals, func(i, j int) bool { return categoryTotals[i].Value > categoryTotals[j].Value })
+
+	sort.SliceStable(filtered, func(i, j int) bool {
+		left, right := filtered[i], filtered[j]
+		switch order {
+		case "stock":
+			return left.variant.Stock < right.variant.Stock
+		case "name":
+			if expiry != "" && left.variant.NextExpiryDate != right.variant.NextExpiryDate {
+				return left.variant.NextExpiryDate < right.variant.NextExpiryDate
+			}
+		case "popular":
+			if left.unitsSold != right.unitsSold {
+				return left.unitsSold > right.unitsSold
+			}
+		}
+		if left.product.Name != right.product.Name {
+			return left.name < right.name
+		}
+		return left.variant.SKU < right.variant.SKU
+	})
+
 	total := int64(len(filtered))
-	start := (page - 1) * limit
-	if start > total {
-		start = total
+	start := min((page-1)*limit, total)
+	end := min(start+limit, total)
+	items := make([]inventoryRow, 0, end-start)
+	for _, m := range filtered[start:end] {
+		p, v := m.product, m.variant
+		image := ""
+		if len(v.ImageKeys) > 0 {
+			image = a.mediaURL(v.ImageKeys[0])
+		}
+		row := inventoryRow{ProductID: p.ID.Hex(), ProductName: p.Name, ProductSlug: p.Slug,
+			ProductStatus: p.Status, Brand: p.Brand, CategoryID: m.category, CategoryName: names[m.category],
+			GroupID: m.group, GroupName: names[m.group], VariantID: v.ID.Hex(), SKU: v.SKU, Label: variantLabel(*v),
+			ImageURL: image, Price: v.Price, Barcode: v.Barcode, Stock: v.Stock, Reserved: v.Reserved,
+			OnHand: v.Stock + v.Reserved, LowThreshold: v.LowStockThreshold, IsOnRequest: v.IsOnRequest,
+			State: m.state, NextExpiryDate: v.NextExpiryDate, ExpiryStatus: m.expiry, Waiting: waiting[v.ID], UnitsSold: m.unitsSold}
+		if seesCosts {
+			row.CostPrice = v.CostPrice
+		}
+		items = append(items, row)
 	}
-	end := start + limit
-	if end > total {
-		end = total
-	}
-	success(c, 200, gin.H{"items": filtered[start:end], "summary": summary, "categories": categoryTotals, "meta": gin.H{"page": page, "limit": limit, "total": total, "pages": int64(math.Ceil(float64(total) / float64(limit))), "hasNextPage": end < total, "hasPreviousPage": page > 1}})
+	success(c, 200, gin.H{"items": items, "summary": summary, "categories": categoryTotals, "meta": gin.H{
+		"page": page, "limit": limit, "total": total, "pages": int64(math.Ceil(float64(total) / float64(limit))),
+		"hasNextPage": end < total, "hasPreviousPage": page > 1}})
 }
 
 // categoryRoots maps every category id to its top-level ancestor, and every
 // category id to its name.
 func (a *Handler) categoryRoots(ctx context.Context) (map[string]string, map[string]string, error) {
-	cur, err := a.collection("categories").Find(ctx, bson.M{}, options.Find().SetProjection(bson.M{"name": 1, "parent": 1}))
+	rows, err := a.categories.all(ctx, a.collection("categories"))
 	if err != nil {
-		return nil, nil, err
-	}
-	var rows []struct {
-		ID     bson.ObjectID  `bson:"_id"`
-		Name   string         `bson:"name"`
-		Parent *bson.ObjectID `bson:"parent"`
-	}
-	if err = cur.All(ctx, &rows); err != nil {
 		return nil, nil, err
 	}
 	parent, names := map[string]string{}, map[string]string{}

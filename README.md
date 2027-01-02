@@ -93,6 +93,10 @@ Review lists accept `page`, `limit`, `sort` (`recent`, `oldest`, `helpful`, `rat
 
 Authenticated buyers can update their name and Kenyan phone with `PATCH /auth/me`, change their password with `POST /auth/password` (`currentPassword`, `newPassword`), and manage up to 10 delivery addresses through `GET`/`POST /auth/addresses` and `PATCH`/`DELETE /auth/addresses/:id`. Adding an address that is already saved (same recipient, phone and place) updates it and returns `200` instead of adding a copy. Placing an order also saves its address, labelled with the town, unless it is already saved or the address book is full. It becomes the default only when the customer has no default. A password change revokes existing sessions. `DELETE /auth/me` requires the password and rejects closure while an order is active. Closure removes profile details, saved addresses, and Beauty Advisor chats with their photos, revokes sessions, and keeps past order records for fulfilment and accounting.
 
+### Stock screens stay fast
+
+`GET /admin/inventory` and `GET /admin/stock/reorder` need every product. The API keeps them in memory (`internal/api/catalog/snapshot.go`) and, on each request, compares a checksum computed by MongoDB. Only products that changed are downloaded, so the numbers are always current, even after a direct database edit. The copy loads in the background when the API starts.
+
 ### Beauty Advisor photos
 
 `PUT /routine/chats/:id/turns/:turn` accepts an optional `photo`, a base64 JPEG up to 2000 pixels a side; the whole request must fit `BODY_LIMIT`. It is stored in the bucket named by `R2_PRIVATE_BUCKET`, which must have no public address. Leave the variable empty to switch photos off. Only the chat's owner can read or delete it, with `GET`/`DELETE /routine/chats/:id/turns/:turn/photo`. Chats show `photo: true` and never the storage key.

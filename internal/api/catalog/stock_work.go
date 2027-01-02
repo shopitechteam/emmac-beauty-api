@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/emmac-bebox/emmac-bebox-api/internal/api/auth"
+	"github.com/emmac-bebox/emmac-bebox-api/internal/api/httpx"
 	"github.com/emmac-bebox/emmac-bebox-api/internal/repository"
 	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -72,14 +73,18 @@ type delivery struct {
 func variantRef(p Product, variantID bson.ObjectID) (Variant, string, bool) {
 	for _, v := range p.Variants {
 		if v.ID == variantID {
-			label := []string{}
-			for _, x := range v.Attributes {
-				label = append(label, strings.TrimSpace(stringValue(x["value"])+" "+stringValue(x["unit"])))
-			}
-			return v, strings.Join(label, ", "), true
+			return v, variantLabel(v), true
 		}
 	}
 	return Variant{}, "", false
+}
+
+func variantLabel(v Variant) string {
+	parts := make([]string, 0, len(v.Attributes))
+	for _, attr := range v.Attributes {
+		parts = append(parts, strings.TrimSpace(stringValue(attr["value"])+" "+stringValue(attr["unit"])))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func (a *Handler) productsByID(ctx context.Context, ids []bson.ObjectID) (map[bson.ObjectID]Product, error) {
@@ -524,52 +529,40 @@ func (a *Handler) reorderList(c *gin.Context) {
 		}
 		return out, nil
 	}
-	sold30, err := sold(30)
-	if err != nil {
-		internal(c, err)
-		return
-	}
-	sold90, err := sold(90)
+	var sold30, sold90, waiting map[bson.ObjectID]int
+	var deliveries []delivery
+	var products []Product
+	err := httpx.Together(
+		func() (err error) { sold30, err = sold(30); return },
+		func() (err error) { sold90, err = sold(90); return },
+		func() (err error) { waiting, err = a.waitingCustomers(ctx); return },
+		func() (err error) { products, err = a.stockProducts(ctx); return },
+		func() error {
+			cur, err := a.collection("stock_deliveries").Find(ctx, bson.M{"supplier": bson.M{"$ne": ""}}, options.Find().SetSort(bson.D{{Key: "receivedAt", Value: 1}}).SetProjection(bson.M{"supplier": 1, "lines.variant": 1}).SetLimit(5000))
+			if err != nil {
+				return err
+			}
+			return cur.All(ctx, &deliveries)
+		},
+	)
 	if err != nil {
 		internal(c, err)
 		return
 	}
 	// The supplier each variant last came from.
 	suppliers := map[bson.ObjectID]string{}
-	cur, err := a.collection("stock_deliveries").Find(ctx, bson.M{"supplier": bson.M{"$ne": ""}}, options.Find().SetSort(bson.D{{Key: "receivedAt", Value: 1}}).SetProjection(bson.M{"supplier": 1, "lines.variant": 1}).SetLimit(5000))
-	if err != nil {
-		internal(c, err)
-		return
-	}
-	var deliveries []delivery
-	if err := cur.All(ctx, &deliveries); err != nil {
-		internal(c, err)
-		return
-	}
 	for _, d := range deliveries {
 		for _, line := range d.Lines {
 			suppliers[line.Variant] = d.Supplier
 		}
 	}
-	cur, err = a.collection("products").Find(ctx, bson.M{"status": "active"}, options.Find().SetProjection(bson.M{"name": 1, "brand": 1, "variants": 1}))
-	if err != nil {
-		internal(c, err)
-		return
-	}
-	var products []Product
-	if err := cur.All(ctx, &products); err != nil {
-		internal(c, err)
-		return
-	}
-	waiting, err := a.waitingCustomers(ctx)
-	if err != nil {
-		internal(c, err)
-		return
-	}
 	seesCosts := auth.SeesCosts(c)
 	rows := []reorderRow{}
 	notSelling, lowTotal := 0, 0
 	for _, p := range products {
+		if p.Status != "active" {
+			continue
+		}
 		for _, v := range p.Variants {
 			if !v.IsActive || v.IsOnRequest {
 				continue
@@ -601,7 +594,7 @@ func (a *Handler) reorderList(c *gin.Context) {
 			if suggest < 1 {
 				suggest = 1
 			}
-			_, label, _ := variantRef(p, v.ID)
+			label := variantLabel(v)
 			image := ""
 			if len(v.ImageKeys) > 0 {
 				image = a.mediaURL(v.ImageKeys[0])
