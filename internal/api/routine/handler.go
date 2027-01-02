@@ -99,16 +99,21 @@ func Register(v *gin.RouterGroup, store *repository.Store, photos service.Privat
 		}
 		c.Next()
 	})
-	answerLimit := rateLimit("routine-answer", 18, time.Minute)
+	// Reading a chat with its latest context comes just before each paid AI
+	// answer, so that is where answers are limited: per minute, and per day.
+	answers := func(limit gin.HandlerFunc) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			if c.Query("context") == "latest" {
+				limit(c)
+			}
+		}
+	}
 	g.GET("", h.list)
 	g.POST("/claim", rateLimit("routine-claim", 10, time.Minute), h.claim)
-	g.GET("/:id", func(c *gin.Context) {
-		if c.Query("context") == "latest" {
-			answerLimit(c)
-			return
-		}
-		c.Next()
-	}, h.get)
+	g.GET("/:id",
+		answers(rateLimit("routine-answer", 10, time.Minute)),
+		answers(rateLimit("routine-answer-day", 100, 24*time.Hour)),
+		h.get)
 	g.POST("/:id/import", rateLimit("routine-import", 60, time.Minute), h.importChat)
 	g.PUT("/:id/turns/:turn", rateLimit("routine-write", 30, time.Minute), h.saveQuestion)
 	g.PATCH("/:id/turns/:turn", h.saveReply)

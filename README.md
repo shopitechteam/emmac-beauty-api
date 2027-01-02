@@ -97,6 +97,8 @@ Authenticated buyers can update their name and Kenyan phone with `PATCH /auth/me
 
 `PUT /routine/chats/:id/turns/:turn` accepts an optional `photo`, a base64 JPEG up to 2000 pixels a side; the whole request must fit `BODY_LIMIT`. It is stored in the bucket named by `R2_PRIVATE_BUCKET`, which must have no public address. Leave the variable empty to switch photos off. Only the chat's owner can read or delete it, with `GET`/`DELETE /routine/chats/:id/turns/:turn/photo`. Chats show `photo: true` and never the storage key.
 
+Each account (or address, for guests) can ask for 10 answers a minute and 100 a day, because every answer costs AI credit. After that, `GET /routine/chats/:id?context=latest` returns `429`.
+
 The frontend must send `Authorization: Bearer <access token>` and a unique `Idempotency-Key` header on `POST /api/v1/orders`. Keep the same key when retrying the *same* checkout. The key must be 8–128 characters from letters, numbers, `.`, `_`, `:`, and `-`. A repeated key returns the original order without sending another STK prompt or reserving stock again. Generate a new key for a new checkout.
 
 Checkout takes `deliveryOptionId`, `address`, `paymentMethod` (`cod` or `mpesa`), and `mpesaPhone` for M-Pesa. The API normalizes Kenyan phone numbers and stores amounts in whole KES. The response includes the order and a payment acknowledgement. An accepted STK prompt leaves payment `pending`; it does **not** mean the buyer has paid. Show the order status and use the payment verification endpoint to refresh it.
